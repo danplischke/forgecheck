@@ -80,7 +80,13 @@ struct Mutation {
     description: String,
 }
 
-fn sites(text: &str, lines: &BTreeSet<usize>) -> Result<Vec<Mutation>> {
+/// A covered function the expression parser cannot read.
+struct Unread {
+    lines: std::ops::RangeInclusive<usize>,
+    description: String,
+}
+
+fn sites(text: &str, lines: &BTreeSet<usize>) -> Result<(Vec<Mutation>, Vec<Unread>)> {
     let items = rustlex::items(text).map_err(|e| format!("{e:?}"))?;
     let tokens = schema::code(text);
     let starts: Vec<_> = std::iter::once(0)
@@ -88,6 +94,7 @@ fn sites(text: &str, lines: &BTreeSet<usize>) -> Result<Vec<Mutation>> {
         .collect();
     let line = |byte| starts.partition_point(|&start| start <= byte);
     let mut changes = vec![];
+    let mut unread = vec![];
     for f in items.functions {
         let Some(body) = f.body else { continue };
         if f.test
@@ -106,8 +113,17 @@ fn sites(text: &str, lines: &BTreeSet<usize>) -> Result<Vec<Mutation>> {
         let open = tokens
             .binary_search_by_key(&body.start, |t| t.span.start)
             .map_err(|_| "missing function body")?;
-        let parsed = expr::body(text, &tokens, open)
-            .map_err(|e| format!("{}:{}: {}", f.name, line(e.at), e.message))?;
+        let parsed = match expr::body(text, &tokens, open) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                let first = line(body.start);
+                unread.push(Unread {
+                    lines: first..=line(body.end),
+                    description: format!("{first} {}: {}", f.name, e.message),
+                });
+                continue;
+            }
+        };
         for site in parsed.sites {
             let (op, to, operands) = match site.kind {
                 expr::Kind::Binary { op, lhs, rhs } => {
@@ -153,7 +169,7 @@ fn sites(text: &str, lines: &BTreeSet<usize>) -> Result<Vec<Mutation>> {
             });
         }
     }
-    Ok(changes)
+    Ok((changes, unread))
 }
 
 pub struct Job<'a> {
@@ -168,6 +184,7 @@ struct Score {
     survived: usize,
     invalid: usize,
     inconclusive: usize,
+    unread: usize,
 }
 impl Score {
     fn observe(&mut self, outcome: Option<Status>) -> &'static str {
@@ -198,7 +215,7 @@ impl Score {
         ));
         let status = if self.survived > 0 {
             Status::Failed
-        } else if total == 0 || self.invalid > 0 || self.inconclusive > 0 {
+        } else if total == 0 || self.invalid > 0 || self.inconclusive > 0 || self.unread > 0 {
             Status::Incomplete
         } else {
             Status::Verified
@@ -296,12 +313,25 @@ fn campaign(registry: &Registry, jobs: &mut [(Job<'_>, Score)]) -> Result<()> {
         let text = fs::read_to_string(file).map_err(|e| e.to_string())?;
         let lines = by_line.keys().copied().collect();
         let dest = root.join(file);
+        let (changes, unread) =
+            sites(&text, &lines).map_err(|e| format!("{}: {e}", file.display()))?;
+        // Only the requirements that reach the function lose evidence.
+        for Unread { lines, description } in unread {
+            let affected: BTreeSet<_> = by_line.range(lines).flat_map(|(_, ids)| ids).collect();
+            for id in affected {
+                let (job, score) = jobs.get_mut(*id).ok_or("invalid mutation owner")?;
+                score.unread += 1;
+                job.record
+                    .details
+                    .push(format!("not mutated {}:{description}", file.display()));
+            }
+        }
         for Mutation {
             line,
             span,
             replacement,
             description,
-        } in sites(&text, &lines).map_err(|e| format!("{}: {e}", file.display()))?
+        } in changes
         {
             let mut changed = text.clone();
             changed.replace_range(span.start..span.end, &replacement);
@@ -356,7 +386,7 @@ mod tests {
     let _ = a == &b;
 }
 #[test] fn other() { let _ = 1 + 2; }"#;
-        let found = sites(text, &(1..=9).filter(|n| *n != 7).collect())?;
+        let (found, _) = sites(text, &(1..=9).filter(|n| *n != 7).collect())?;
         assert_eq!(found.len(), 1);
         assert!(found.iter().any(|m| m.description == "6:16 - -> +"));
         Ok(())
@@ -385,8 +415,8 @@ mod tests {
             (">>", "<<"),
         ] {
             let text = format!("fn f() {{ a\n{op} b }}");
-            assert!(sites(&text, &BTreeSet::from([1]))?.is_empty());
-            let found = sites(&text, &BTreeSet::from([2]))?;
+            assert!(sites(&text, &BTreeSet::from([1]))?.0.is_empty());
+            let (found, _) = sites(&text, &BTreeSet::from([2]))?;
             assert_eq!(found.len(), 1, "{op}");
             assert!(
                 found
@@ -401,7 +431,7 @@ mod tests {
     #[test]
     fn replacement_preserves_operand_grouping() -> Result<()> {
         let text = "fn sample(a:bool,b:bool,c:bool)->bool { a && b && c }";
-        let found = sites(text, &BTreeSet::from([1]))?;
+        let (found, _) = sites(text, &BTreeSet::from([1]))?;
         let results: Vec<_> = found
             .iter()
             .map(|m| {

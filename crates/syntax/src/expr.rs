@@ -492,6 +492,11 @@ impl<'t> Parser<'t> {
                 "<" | "<<" => self.generic()?,
                 "::" if matches!(self.word(1), "<" | "<<") => self.bump(),
                 "::" if self.ident(1) => self.at += 2,
+                // A macro invocation in type position ends the type.
+                "!" if matches!(self.word(1), "(" | "[" | "{") => {
+                    self.bump();
+                    return self.group();
+                }
                 "(" => {
                     // `Fn(A) -> B`.
                     self.group()?;

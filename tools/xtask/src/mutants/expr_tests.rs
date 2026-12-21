@@ -500,6 +500,11 @@ fn the_type_of_a_let_is_skipped() {
         "Vec::<u8>",
         "a::B<u8>::C",
         "A + Send",
+        "word![]",
+        "word!()",
+        "a::word! { x > 1 }",
+        "&word![a + b]",
+        "Vec<word![]>",
     ] {
         assert_eq!(
             sites(&format!("{{ let x: {ty} = 1; }}")),
@@ -527,6 +532,11 @@ fn the_type_of_a_let_is_skipped() {
         error("{ let x: a:: = 1; }"),
         "expected `;`, found `::` @:: = 1; }"
     );
+    assert_eq!(
+        error("{ let x: a! = 1; }"),
+        "expected `;`, found `!` @! = 1; }"
+    );
+    assert_eq!(sites("{ x as word![] > y; }").len(), 3);
     assert_eq!(
         error("{ let x: 1 = 1; }"),
         "expected a type, found `1` @1 = 1; }"
