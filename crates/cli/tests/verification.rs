@@ -1078,3 +1078,60 @@ fn mixed_requirements_still_need_rust_measurements() {
     );
     assert!(p.run(&["verify"], 1).contains("survived"));
 }
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn a_reviewed_mutant_is_accepted_until_its_function_changes() {
+    let p = Project::new("accept");
+    p.rust();
+    // Moving the boundary cannot change the result.
+    let source = "pub fn cap(a:u32)->u32 { if a > 5 { 5 } else { a } }\n// spec: R1\n#[test] fn caps(){assert_eq!((cap(3),cap(5),cap(9)),(3,5,5));}\n";
+    let base = "[verification]\nmutation=true\n";
+    p.write("src/lib.rs", source);
+    p.write("forgecheck.toml", base);
+    let report = p.run(&["verify"], 1);
+    let id = report
+        .lines()
+        .find(|l| l.contains("survived"))
+        .and_then(|l| l.rsplit_once("(id "))
+        .and_then(|(_, tail)| tail.strip_suffix(')'))
+        .unwrap();
+    let accept = format!(
+        "{base}[[verification.accept]]\nid='{id}'\nreason='both branches return 5 at the boundary'\n"
+    );
+    p.write("forgecheck.toml", &accept);
+    let report = p.run(&["verify"], 0);
+    assert!(
+        report.contains("accepted survived src/lib.rs:1:")
+            && report.contains("both branches return 5 at the boundary")
+            && report.contains("0/0 detected, 0 unbuildable, 0 inconclusive, 1 accepted"),
+        "{report}"
+    );
+    // Moving the function keeps the review. Editing it does not.
+    p.write("src/lib.rs", &format!("//! Moved.\n\n{source}"));
+    p.run(&["verify"], 0);
+    p.write("src/lib.rs", &source.replace("{ a }", "{ a + 0 }"));
+    assert!(p.run(&["verify"], 1).contains("  survived"));
+}
+
+#[test]
+fn accepted_mutants_need_an_id_and_a_reason() {
+    let p = Project::new("accept-config");
+    p.rust();
+    p.write("src/lib.rs", RUST);
+    let entry = |body: &str| format!("[[verification.accept]]\n{body}\n");
+    let valid = entry("id='0123456789abcdef'\nreason='equivalent'");
+    p.write("forgecheck.toml", &valid);
+    p.run(&["verify"], 0);
+    for invalid in [
+        entry("id='0123456789abcdef'"),
+        entry("id='0123456789abcdef'\nreason=' '"),
+        entry("id='src/lib.rs:1:2'\nreason='equivalent'"),
+        entry("id='0123456789abcdef'\nreason='equivalent'\nline=1"),
+        "[verification]\naccept='0123456789abcdef'\n".into(),
+        format!("{valid}{valid}"),
+    ] {
+        p.write("forgecheck.toml", &invalid);
+        p.run(&["verify"], 2);
+    }
+}

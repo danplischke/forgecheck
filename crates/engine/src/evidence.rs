@@ -249,7 +249,7 @@ pub fn run(action: Request<'_>) -> Result<Report> {
                     })
                 },
             );
-            analysis::mutations(&registry, jobs)?;
+            analysis::mutations(&registry, &policy.accept, jobs)?;
         }
         let after = Registry::load()?;
         if after.fingerprint != registry.fingerprint || after.requirements != registry.requirements

@@ -171,7 +171,17 @@ Each supported site gets one replacement. Comparisons move the equality boundary
 
 A result such as `survived src/lib.rs:8:14 + -> -` means the linked tests passed with subtraction at line 8, column 14. Check whether a different input would distinguish the two operations. Equivalent changes can survive, and coverage is measured per line, so a short-circuited expression can appear on a covered line.
 
-Any survivor fails verification. Only conclusive runs enter the detected fraction. An unbuildable change, timeout or abnormal exit leaves evidence incomplete unless another change survived. Having no supported sites also leaves evidence incomplete. So does a covered function that Forgecheck cannot parse, reported as `not mutated`, but only for the requirements that reach it.
+Any survivor fails verification unless you accept it. Only conclusive runs enter the detected fraction. An unbuildable change, timeout or abnormal exit leaves evidence incomplete unless another change survived. Having no supported sites also leaves evidence incomplete. So does a covered function that Forgecheck cannot parse, reported as `not mutated`, but only for the requirements that reach it.
+
+Some changes cannot be detected because they never alter the result. Review such a change, then copy the ID from the report into `forgecheck.toml` with the reason.
+
+```toml
+[[verification.accept]]
+id = "0123456789abcdef"
+reason = "Both branches return the limit at the boundary."
+```
+
+This also covers changes that cannot be built or do not finish. Accepted changes and their reasons stay in the report. The ID depends on the file and the full text of the function, including its attributes and doc comments, so editing the function requires a new review while moving it within the file does not. Changes in code the function calls are not tracked. IDs that no longer match have no effect.
 
 ## Quality gates
 
