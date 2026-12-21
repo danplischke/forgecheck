@@ -21,11 +21,11 @@ runs:
       run: |
         set -eu
         cd "$GITHUB_ACTION_PATH"
-        features=()
+        build=(build --release --locked --offline --target-dir "$RUNNER_TEMP/forgecheck" -p forgecheck)
         if [[ "$EXTENDED" == "true" ]]; then
-          features=(--features extended)
+          build+=(--features extended)
         fi
-        cargo build "${features[@]}" --release --locked --offline --target-dir "$RUNNER_TEMP/forgecheck" -p forgecheck
+        cargo "${build[@]}"
         cd "$GITHUB_WORKSPACE"
         args=(--root "$CHECK_ROOT" check)
         if [[ -n "$CHECK_TIER" ]]; then
