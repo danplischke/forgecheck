@@ -79,6 +79,8 @@ pub struct Tag {
 /// A function with `#[test]`, a fuzz target or a benchmark.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Test {
+    /// Whether this test contains only trivial assertions or an empty body.
+    pub placeholder: bool,
     /// The source file.
     pub file: String,
     /// The line of the function's name; 1 for a fuzz target or benchmark.
@@ -443,6 +445,7 @@ fn scan_file(
             .find(|t| !t.kind.is_trivia())
             .map_or(function.span.start, |t| t.span.start);
         scan.tests.push(Test {
+            placeholder: qualified && function.placeholder(source),
             file: path.to_string(),
             line: line_of(&starts, name_at),
             name,
@@ -468,6 +471,7 @@ fn scan_file(
                 continue;
             }
             scan.tests.push(Test {
+                placeholder: qualified && function.placeholder(source),
                 file: path.to_string(),
                 line: line_of(&starts, function.span.start),
                 name: function.name.to_string(),
@@ -486,6 +490,7 @@ fn scan_file(
         let stem = path.rsplit('/').next().unwrap_or(path);
         let stem = stem.trim_end_matches(".rs");
         scan.tests.push(Test {
+            placeholder: false,
             file: path.to_string(),
             line: 1,
             name: stem.to_string(),

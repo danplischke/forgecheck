@@ -11,6 +11,7 @@ pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Debug, Clone)]
 pub struct Link {
+    pub placeholder: bool,
     pub file: PathBuf,
     pub name: String,
     pub line: usize,
@@ -218,7 +219,7 @@ pub fn rust_links(file: &Path, text: &str) -> Result<Vec<(String, Link)>> {
     for f in items.functions {
         let mut ids = BTreeSet::new();
         let mut test = false;
-        for span in f.attributes {
+        for span in &f.attributes {
             let attr = span.text(text).ok_or("invalid attribute span")?;
             let tokens = rustlex::tokens(attr);
             let words: Vec<_> = tokens
@@ -282,6 +283,7 @@ pub fn rust_links(file: &Path, text: &str) -> Result<Vec<(String, Link)>> {
             parent = module.parent;
         }
         let link = Link {
+            placeholder: f.placeholder(text),
             file: file.into(),
             line: before.bytes().filter(|b| *b == b'\n').count() + 1,
             name,

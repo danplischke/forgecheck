@@ -8,3 +8,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./
+      - name: Check coverage drift and surviving mutations
+        run: |
+          rustup component add llvm-tools-preview
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          export LLVM_BIN="$(rustc --print sysroot)/lib/rustlib/$host/bin"
+          cargo test --locked --offline -p forgecheck --test verification -- --ignored

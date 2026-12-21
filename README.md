@@ -60,6 +60,21 @@ Append `--json` for machine output. Requirement commands return an array. Other 
 
 With an existing TSV registry and no requirements.toml, `verify ID` reads tested rows and Rust citations directly. Run `spec check` separately to validate the source registry. Evidence refers to the source file and row so quotations stay in the original repository. File-level, non-libtest and Python comment citations can require manual reconciliation.
 
+## Verify the verifier
+
+The intentionally defective [range fixture](examples/verifier) exercises the installed CLI. Run these commands from the Forgecheck root.
+
+```sh
+forgecheck --root examples/verifier check
+cargo test --locked --offline -p forgecheck --test verification -- --include-ignored
+```
+
+The first command should exit 1. BOUNDARY passes. UNTESTED, VACUOUS, IGNORED and DISABLED should be incomplete. WEAK passes an ordinary execution but misses a boundary mutation. The second command runs isolated variants including that mutation and requires matching LLVM tools. It should exit 0.
+
+Empty bodies and simple constant-only assertions earn incomplete evidence even if their harness reports success. This is a conservative source check. Assertions hidden inside helpers or macros still need review. The Python adapter also checks that unittest reached its completion marker.
+
+With coverage enabled, every linked Rust test must reach implementation code. With regression prevention enabled as well, Forgecheck remembers the set of observed file and function names per requirement and target. A later run with no overlap is incomplete. A first run has no baseline for comparison. Shared helpers can hide an unrelated change, and moving or renaming all relevant functions can require baseline review. After reviewing such a change, archive the corresponding record under `target/forgecheck/previously-verified` outside that directory and rerun verification.
+
 ## Optional evidence
 
 Execution alone is the default. Add only the checks you need to `forgecheck.toml`.
@@ -113,7 +128,7 @@ only = ["crates/codec"]
 deny = ["fs", "process"]
 ```
 
-The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root` and `tier`. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.3.0` or pin a commit. The runner needs read access to this private repository.
+The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root` and `tier`. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.4.0` or pin a commit. The runner needs read access to this private repository.
 
 ## Rust policy
 

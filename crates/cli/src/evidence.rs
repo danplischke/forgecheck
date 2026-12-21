@@ -17,6 +17,47 @@ struct Record {
     details: Vec<String>,
 }
 
+fn implementation_hits(
+    hits: &analysis::Hits,
+    registry: &Registry,
+    functions: &mut std::collections::BTreeSet<String>,
+) -> Result<analysis::Hits> {
+    // A hit in a test body alone cannot establish implementation reachability.
+    let mut production = analysis::Hits::new();
+    let paths: std::collections::BTreeSet<_> = hits.iter().map(|(path, _)| path).collect();
+    for path in paths {
+        if !registry.files.contains(path) || path.components().any(|c| c.as_os_str() == "tests") {
+            continue;
+        }
+        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let items = testkit::rustlex::items(&text).map_err(|e| format!("{e:?}"))?;
+        for func in items.functions {
+            if func.test
+                || func.cfg_test
+                || func.attributes.iter().any(|a| {
+                    a.text(&text)
+                        .is_some_and(|s| s.contains("verifies") || s.contains("::test"))
+                })
+            {
+                continue;
+            }
+            let Some(span) = func.body else { continue };
+            let start = text.get(..span.start).ok_or("bad span")?.lines().count();
+            let end = text.get(..span.end).ok_or("bad span")?.lines().count();
+            let before = production.len();
+            production.extend(
+                hits.iter()
+                    .filter(|(p, line)| p == path && (start..=end).contains(line))
+                    .cloned(),
+            );
+            if production.len() != before {
+                functions.insert(format!("function {}::{}", path.display(), func.name));
+            }
+        }
+    }
+    Ok(production)
+}
+
 fn measure(
     id: &str,
     row: &Requirement,
@@ -28,7 +69,8 @@ fn measure(
 ) -> Result<Record> {
     let mut status = Status::Verified;
     let mut details = vec![];
-    let mut hits = analysis::Hits::new();
+    let mut production = analysis::Hits::new();
+    let mut functions = std::collections::BTreeSet::new();
     if row.links.is_empty() {
         details.push("no linked tests".into());
         status = Status::Incomplete
@@ -46,48 +88,33 @@ fn measure(
                 runner::execute(bin, name, policy.coverage.then_some(raw.as_path()), false)?;
             if policy.coverage && result == Status::Verified {
                 let observed = analysis::coverage(root, bin, &raw)?;
-                hits.extend(observed);
+                let reached = implementation_hits(&observed, registry, &mut functions)?;
+                if reached.is_empty() {
+                    details.push(format!("{location}: no implementation coverage"));
+                    Status::Incomplete
+                } else {
+                    production.extend(reached);
+                    result
+                }
+            } else {
+                result
             }
-            result
         } else {
             details.push(format!("{location}: missing or ambiguous compiled test"));
             status = status.max(Status::Incomplete);
             continue;
         };
+        let outcome = if outcome == Status::Verified && link.placeholder {
+            details.push(format!("{location}: empty or constant-only test"));
+            Status::Incomplete
+        } else {
+            outcome
+        };
         details.push(format!("{location}: {}", outcome.label()));
         status = status.max(outcome);
     }
     if policy.coverage {
-        // A hit in a test body alone cannot establish implementation reachability.
-        let mut production = analysis::Hits::new();
-        let paths: std::collections::BTreeSet<_> = hits.iter().map(|(path, _)| path).collect();
-        for path in paths {
-            if !registry.files.contains(path) || path.components().any(|c| c.as_os_str() == "tests")
-            {
-                continue;
-            }
-            let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-            let items = testkit::rustlex::items(&text).map_err(|e| format!("{e:?}"))?;
-            for func in items.functions {
-                if func.test
-                    || func.cfg_test
-                    || func.attributes.iter().any(|a| {
-                        a.text(&text)
-                            .is_some_and(|s| s.contains("verifies") || s.contains("::test"))
-                    })
-                {
-                    continue;
-                }
-                let Some(span) = func.body else { continue };
-                let start = text.get(..span.start).ok_or("bad span")?.lines().count();
-                let end = text.get(..span.end).ok_or("bad span")?.lines().count();
-                production.extend(
-                    hits.iter()
-                        .filter(|(p, line)| p == path && (start..=end).contains(line))
-                        .cloned(),
-                );
-            }
-        }
+        details.extend(functions);
         if production.is_empty() {
             status = status.max(Status::Incomplete)
         }
@@ -190,6 +217,22 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
     }
     let root = env::current_dir().map_err(|e| e.to_string())?;
     let dir = root.join("target/forgecheck");
+    // A once-verified obligation cannot silently disappear from the registry.
+    let baseline_dir = dir.join("previously-verified");
+    if policy.ratchet && baseline_dir.is_dir() {
+        for file in fs::read_dir(&baseline_dir).map_err(|e| e.to_string())? {
+            let path = file.map_err(|e| e.to_string())?.path();
+            if path.extension().is_none_or(|s| s != "txt") {
+                continue;
+            }
+            let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+            if let Some(id) = text.lines().nth(2)
+                && !registry.requirements.contains_key(id)
+            {
+                return Err(format!("previously verified requirement {id} was removed"));
+            }
+        }
+    }
     let host = runner::host()?;
     if action == "verify" && !policy.targets.is_empty() && !policy.targets.contains(&host) {
         return Err(format!("host {host} is outside the configured matrix"));
@@ -254,22 +297,6 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
             save(&path, &hash, &record)?;
         }
     }
-    // A once-verified obligation cannot silently disappear from the registry.
-    let baseline_dir = dir.join("previously-verified");
-    if policy.ratchet && selected.is_none() && baseline_dir.is_dir() {
-        for file in fs::read_dir(&baseline_dir).map_err(|e| e.to_string())? {
-            let path = file.map_err(|e| e.to_string())?.path();
-            if path.extension().is_none_or(|s| s != "txt") {
-                continue;
-            }
-            let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-            if let Some(id) = text.lines().nth(2)
-                && !registry.requirements.contains_key(id)
-            {
-                return Err(format!("previously verified requirement {id} was removed"));
-            }
-        }
-    }
     let mut reports = vec![];
     let mut overall = Status::Verified;
     let mut reports_regressed = false;
@@ -278,8 +305,35 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
         let mut status = Status::Verified;
         let mut stale = false;
         let hash = registry.row_hash(id, row)?;
+        let baseline = record_path(&dir, "previously-verified", id);
+        let mut baseline_lines = vec![id.to_string()];
+        let previous = if policy.ratchet && baseline.exists() {
+            fs::read_to_string(&baseline).map_err(|e| e.to_string())?
+        } else {
+            String::new()
+        };
         for target in &targets {
-            let record = read(&record_path(&dir, target, id), &hash)?;
+            let mut record = read(&record_path(&dir, target, id), &hash)?;
+            if policy.ratchet && record.status == Status::Verified {
+                let prefix = format!("{target} function ");
+                let prior: std::collections::BTreeSet<_> = previous
+                    .lines()
+                    .filter(|s| s.starts_with(&prefix))
+                    .collect();
+                let current: Vec<_> = record
+                    .details
+                    .iter()
+                    .filter(|s| s.starts_with("function "))
+                    .map(|s| format!("{target} {s}"))
+                    .collect();
+                if !prior.is_empty() && !current.iter().any(|name| prior.contains(name.as_str())) {
+                    record.status = Status::Incomplete;
+                    details.push(format!(
+                        "{target}: no overlap with previously verified functions"
+                    ));
+                }
+                baseline_lines.extend(current);
+            }
             status = status.max(record.status);
             stale |= record
                 .details
@@ -288,7 +342,6 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
             details.push(format!("{target}: {}", record.status.label()));
             details.extend(record.details);
         }
-        let baseline = record_path(&dir, "previously-verified", id);
         if policy.ratchet {
             if status == Status::Verified && action == "verify" {
                 save(
@@ -296,7 +349,7 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
                     &registry.fingerprint,
                     &Record {
                         status,
-                        details: vec![id.to_string()],
+                        details: baseline_lines,
                     },
                 )?
             } else if status != Status::Verified && baseline.exists() {

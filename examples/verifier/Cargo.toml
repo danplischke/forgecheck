@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "verifier-fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+forgecheck = { package = "forgecheck-macros", path = "../../crates/macros" }

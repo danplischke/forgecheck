@@ -1,0 +1,23 @@
+[[requirement]]
+id = "BOUNDARY"
+description = "Accept equal endpoints."
+
+[[requirement]]
+id = "VACUOUS"
+description = "Accept equal endpoints."
+
+[[requirement]]
+id = "IGNORED"
+description = "Accept increasing endpoints."
+
+[[requirement]]
+id = "DISABLED"
+description = "Accept increasing endpoints."
+
+[[requirement]]
+id = "WEAK"
+description = "Accept increasing and equal endpoints."
+
+[[requirement]]
+id = "UNTESTED"
+description = "Reject reversed ranges."

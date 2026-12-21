@@ -86,6 +86,7 @@ fn numbered(text: &str) -> Result<Rows> {
     for test in scan.tests {
         let link = Link {
             file: test.file.into(),
+            placeholder: test.placeholder,
             line: test.line,
             name: test.name,
         };

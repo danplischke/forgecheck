@@ -111,7 +111,7 @@ fn python_results_and_matrix() {
     let p = Project::new("python");
     p.write(
         "test_range.py",
-        "import forgecheck\n@forgecheck.verifies('R1')\ndef test_range():\n    assert 1 < 2\n",
+        "import forgecheck\n@forgecheck.verifies('R1')\ndef test_range():\n    assert min(1, 2) == 1\n",
     );
     let result = p.run(&["check", "--json"], 0);
     testkit::json::parse(result.as_bytes()).unwrap();
@@ -136,13 +136,117 @@ fn python_results_and_matrix() {
 #[test]
 #[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
 fn mutation_evidence_needs_a_discriminating_test() {
-    let p = Project::new("mutation");
-    p.rust();
+    let p = ranges("mutation");
     p.write("forgecheck.toml", "[verification]\nmutation=true\n");
-    p.write("src/lib.rs", RUST);
-    assert!(p.run(&["check"], 0).contains("1/1 detected"));
-    let weak = RUST.replace("2,2", "1,2");
-    p.write("src/lib.rs", &weak);
-    assert!(p.run(&["check"], 1).contains("survived"));
-    assert_eq!(fs::read_to_string(p.0.join("src/lib.rs")).unwrap(), weak);
+    assert!(p.run(&["verify", "BOUNDARY"], 0).contains("1/1 detected"));
+    let result = p.run(&["verify", "WEAK"], 1);
+    assert!(
+        result.contains("WEAK  failed") && result.contains("survived"),
+        "{result}"
+    );
+    assert_eq!(fs::read_to_string(p.0.join("src/lib.rs")).unwrap(), FIXTURE);
+}
+
+const FIXTURE: &str = include_str!("../../../examples/verifier/src/lib.rs");
+const CLAIMS: &str = include_str!("../../../examples/verifier/requirements.toml");
+
+fn ranges(name: &str) -> Project {
+    let p = Project::new(name);
+    p.rust();
+    p.write("src/lib.rs", FIXTURE);
+    p.write("requirements.toml", CLAIMS);
+    p
+}
+
+#[test]
+fn verifier_rejects_missing_ignored_disabled_and_vacuous_evidence() {
+    let p = ranges("audit");
+    let report = p.run(&["check"], 1);
+    for id in ["IGNORED", "DISABLED", "VACUOUS", "UNTESTED"] {
+        assert!(report.contains(&format!("{id}  incomplete")), "{report}");
+    }
+    assert!(report.contains("BOUNDARY  verified"));
+    assert!(report.contains("no linked tests"));
+    assert!(report.contains("empty or constant-only test"));
+    p.write(
+        "src/lib.rs",
+        &FIXTURE.replace("start <= end", "start < end"),
+    );
+    assert!(p.run(&["impact"], 0).contains("BOUNDARY  incomplete"));
+    assert!(
+        p.run(&["verify", "BOUNDARY"], 1)
+            .contains("BOUNDARY  failed")
+    );
+    p.write("src/lib.rs", &FIXTURE.replace("BOUNDARY", "MISSING"));
+    assert!(
+        p.run(&["check", "--json"], 2)
+            .contains("unknown requirement MISSING")
+    );
+}
+
+#[test]
+fn removed_requirement_is_a_regression_even_when_verifying_another_id() {
+    let p = ranges("remove");
+    p.write("forgecheck.toml", "[policy]\nprevent_regression=true\n");
+    p.run(&["verify", "BOUNDARY"], 0);
+    p.write("src/lib.rs", &FIXTURE.replace("BOUNDARY", "WEAK"));
+    p.write("requirements.toml", &CLAIMS.replace("BOUNDARY", "NEW"));
+    assert!(
+        p.run(&["verify", "WEAK", "--json"], 2)
+            .contains("BOUNDARY was removed")
+    );
+    assert!(
+        p.run(&["report", "--json"], 2)
+            .contains("BOUNDARY was removed")
+    );
+}
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn unrelated_code_cannot_replace_observed_range_evidence() {
+    let p = ranges("unrelated");
+    p.write(
+        "forgecheck.toml",
+        "[verification]\ncoverage=true\n[policy]\nprevent_regression=true\n",
+    );
+    p.run(&["verify", "BOUNDARY"], 0);
+    let unrelated = FIXTURE.replace("super::valid(2, 2)", "super::even(2)");
+    p.write("src/lib.rs", &unrelated);
+    let report = p.run(&["verify", "BOUNDARY"], 1);
+    assert!(
+        report.contains("no overlap with previously verified functions"),
+        "{report}"
+    );
+    assert!(p.run(&["report"], 1).contains("BOUNDARY  incomplete"));
+    p.write("src/lib.rs", FIXTURE);
+    p.run(&["verify", "BOUNDARY"], 0);
+}
+
+#[test]
+fn python_placeholders_and_early_exit_are_not_passes() {
+    let p = Project::new("py-placeholder");
+    for body in ["pass", "assert True", "...", "raise unittest.SkipTest()"] {
+        p.write("test_range.py",&format!("import forgecheck, unittest\n@forgecheck.verifies('R1')\ndef test_range():\n    {body}\n"));
+        assert!(p.run(&["check"], 1).contains("incomplete"));
+    }
+    p.write("test_range.py","import forgecheck, sys\nsys.exit(0)\n@forgecheck.verifies('R1')\ndef test_range():\n    assert False\n");
+    assert!(p.run(&["check"], 1).contains("incomplete"));
+}
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn a_second_test_cannot_supply_another_tests_missing_coverage() {
+    let p = ranges("partial-coverage");
+    p.write("forgecheck.toml", "[verification]\ncoverage=true\n");
+    p.write(
+        "src/lib.rs",
+        &FIXTURE
+            .replace("VACUOUS", "BOUNDARY")
+            .replace("assert!(true);", "let xs = [1]; assert_eq!(xs.len(), 1);"),
+    );
+    let report = p.run(&["verify", "BOUNDARY"], 1);
+    assert!(
+        report.contains("placeholder: no implementation coverage"),
+        "{report}"
+    );
 }

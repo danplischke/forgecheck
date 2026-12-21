@@ -33,6 +33,7 @@ pub fn python_links(path: &Path) -> Result<Vec<(String, Link)>> {
                 id.into(),
                 Link {
                     file: path.into(),
+                    placeholder: parts.next() == Some("1"),
                     line,
                     name,
                 },
@@ -254,8 +255,15 @@ pub fn python_test(link: &Link) -> Result<Status> {
         eprintln!("{}", String::from_utf8_lossy(&result.stderr))
     }
     Ok(match result.status.code() {
-        Some(0) => Status::Verified,
-        Some(77) => Status::Incomplete,
+        Some(0)
+            if String::from_utf8_lossy(&result.stderr)
+                .lines()
+                .last()
+                .is_some_and(|line| line == format!("forgecheck: completed {}", link.name)) =>
+        {
+            Status::Verified
+        }
+        Some(0 | 77) => Status::Incomplete,
         _ => Status::Failed,
     })
 }

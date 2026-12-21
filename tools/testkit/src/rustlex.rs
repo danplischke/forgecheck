@@ -1044,6 +1044,44 @@ pub struct Function<'a> {
     pub module: Option<usize>,
 }
 
+impl Function<'_> {
+    /// Recognize empty bodies and simple constant assertions. Unknown forms
+    /// (including calls to project-specific assertion helpers) need execution.
+    pub fn placeholder(&self, source: &str) -> bool {
+        let Some(body) = self.body.and_then(|span| span.text(source)) else {
+            return false;
+        };
+        tokens(body).iter().all(|token| {
+            let text = token.span.text(body).unwrap_or_default();
+            token.kind.is_trivia()
+                || matches!(token.kind, TokenKind::Literal(_))
+                || matches!(
+                    text,
+                    "{" | "}"
+                        | "("
+                        | ")"
+                        | ";"
+                        | ","
+                        | "!"
+                        | "true"
+                        | "false"
+                        | "assert"
+                        | "assert_eq"
+                        | "assert_ne"
+                        | "debug_assert"
+                        | "debug_assert_eq"
+                        | "debug_assert_ne"
+                        | "=="
+                        | "!="
+                        | "<"
+                        | ">"
+                        | "<="
+                        | ">="
+                )
+        })
+    }
+}
+
 /// A module with a body in the text, `mod name { .. }`. `mod name;` is not
 /// listed.
 #[derive(Debug, Clone, PartialEq, Eq)]

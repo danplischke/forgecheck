@@ -6,6 +6,17 @@ import pathlib
 import sys
 import unittest
 
+def trivial(statement):
+    if isinstance(statement, ast.Pass):
+        return True
+    if isinstance(statement, ast.Expr):
+        return isinstance(statement.value, ast.Constant)
+    if isinstance(statement, ast.Assert):
+        return all(isinstance(part, (ast.Constant, ast.Compare, ast.cmpop))
+                   for part in ast.walk(statement.test))
+    return False
+
+
 path = pathlib.Path(sys.argv[1]).resolve()
 if len(sys.argv) == 2:
     tree = ast.parse(path.read_bytes(), str(path))
@@ -22,7 +33,7 @@ if len(sys.argv) == 2:
                 for arg in decorator.args:
                     if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str) or not arg.value.isascii() or not arg.value.isprintable():
                         raise ValueError("expected literal requirement IDs")
-                    print(arg.value, node.lineno, name, sep="\t")
+                    print(arg.value, node.lineno, name, int(all(map(trivial, node.body))), sep="\t")
 else:
     sys.path[:0] = [str(path.parent), str(pathlib.Path.cwd())]
     spec = importlib.util.spec_from_file_location("_forgecheck_test", path)
@@ -44,4 +55,6 @@ else:
     result = unittest.TextTestRunner().run(unittest.TestSuite([case]))
     if result.skipped or result.expectedFailures or result.testsRun != 1:
         sys.exit(77)
-    sys.exit(0 if result.wasSuccessful() else 1)
+    if not result.wasSuccessful():
+        sys.exit(1)
+    print("forgecheck: completed", name, file=sys.stderr)
