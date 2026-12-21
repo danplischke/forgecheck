@@ -1,0 +1,13 @@
+[package]
+name = "forgecheck-lints"
+version = "0.9.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+testkit = { path = "../../tools/testkit" }
+forgecheck-syntax = { path = "../syntax" }
+
+[lints]
+workspace = true

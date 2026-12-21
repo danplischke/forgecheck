@@ -1,22 +1,16 @@
+#![forbid(unsafe_code)]
 //! Shared checks for Rust workspaces.
+use forgecheck_engine::{Request, config};
+use forgecheck_syntax::toml;
 use std::{
     env, fs,
     io::Write,
     path::Path,
     process::{Command, ExitCode},
 };
-use xtask::toml;
-mod analysis;
-mod context;
 mod deps;
-mod evidence;
-mod execution;
-mod impact;
-mod legacy;
 mod lint;
-mod registry;
-mod runner;
-mod store;
+mod render;
 
 const HELP: &str = "forgecheck [--root DIR] COMMAND [--json]
   spec check [--require-text] validate either supported registry format
@@ -25,15 +19,15 @@ const HELP: &str = "forgecheck [--root DIR] COMMAND [--json]
   lint [unsafe|os]          enforce configured Rust source policies
   verify [ID | --impacted] | explain ID | report | impact | next   [--json]
   check [--tier NAME]         run a tier from forgecheck.toml
-  provenance ARGS...        run the provenance scanner
-  xtask ARGS...             run an extended workspace check";
+  provenance ARGS...        run the provenance scanner (extended build)
+  xtask ARGS...             run a workspace check (extended build)";
 
 fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
         Err(message) => {
             if env::args().next_back().as_deref() == Some("--json")
-                && let Ok(quoted) = evidence::quote(&message)
+                && let Ok(quoted) = render::quote(&message)
             {
                 println!(r#"{{"error":{quoted}}}"#);
             }
@@ -57,13 +51,8 @@ fn run() -> Result<ExitCode, String> {
     if matches!(
         words.first(),
         Some(&("check" | "verify" | "report" | "impact" | "next" | "explain"))
-    ) && !Path::new("requirements.toml").is_file()
-        && (Path::new("target/forgecheck/native-registry").exists()
-            || (!Path::new("spec-coverage/documents.tsv").is_file()
-                && Path::new("forgecheck.toml").exists()
-                && registry::Policy::load()?.ratchet))
-    {
-        return Err("required requirements.toml is missing".into());
+    ) {
+        forgecheck_engine::check_registry()?;
     }
     let json = words.last() == Some(&"--json");
     if json {
@@ -82,16 +71,20 @@ fn run() -> Result<ExitCode, String> {
                 .code()
                 .and_then(|c| u8::try_from(c).ok())
                 .unwrap_or(2);
-            let stdout = evidence::quote(&String::from_utf8_lossy(&result.stdout))?;
-            let stderr = evidence::quote(&String::from_utf8_lossy(&result.stderr))?;
+            let stdout = render::quote(&String::from_utf8_lossy(&result.stdout))?;
+            let stderr = render::quote(&String::from_utf8_lossy(&result.stderr))?;
             println!(r#"{{"exit_code":{code},"stdout":{stdout},"stderr":{stderr}}}"#);
             return Ok(ExitCode::from(code));
         }
     }
     match words.as_slice() {
-        [cmd @ ("verify" | "report" | "impact" | "next")] => evidence::run(cmd, None, json),
-        ["verify", "--impacted"] => evidence::run("selective", None, json),
-        [cmd @ ("verify" | "explain"), id] => evidence::run(cmd, Some(id), json),
+        ["verify"] => render::run(Request::Verify(None), json),
+        ["verify", "--impacted"] => render::run(Request::VerifyImpacted, json),
+        ["verify", id] => render::run(Request::Verify(Some(id)), json),
+        ["report"] => render::run(Request::Report, json),
+        ["impact"] => render::run(Request::Impact, json),
+        ["next"] => render::run(Request::Next, json),
+        ["explain", id] => render::run(Request::Explain(id), json),
         ["check"] if Path::new("requirements.toml").is_file() => {
             if Path::new("forgecheck.toml").is_file()
                 && config()?
@@ -103,9 +96,10 @@ fn run() -> Result<ExitCode, String> {
                     return Err("fast quality tier failed".into());
                 }
             }
-            evidence::run("verify", None, json)
+            render::run(Request::Verify(None), json)
         }
         ["check"] => tier_check("fast", false),
+        #[cfg(feature = "extended")]
         ["load-child"] => Ok(ExitCode::from(xtask::load::child())),
         ["--help" | "-h"] => {
             println!("{HELP}");
@@ -121,15 +115,21 @@ fn run() -> Result<ExitCode, String> {
         ["deps", "list"] => deps::run(false),
         ["deps", "check"] => deps::run(true),
         ["check", "--tier", tier] => tier_check(tier, false),
+        #[cfg(feature = "extended")]
         ["xtask", ..] => Ok(ExitCode::from(xtask::run::run(
             args.get(1..).unwrap_or_default(),
         ))),
+        #[cfg(feature = "extended")]
         ["provenance", ..] => {
             let out = provenance_scan::cli::run(args.get(1..).unwrap_or_default(), Path::new("."));
             print!("{}", out.stdout);
             eprint!("{}", out.stderr);
             Ok(ExitCode::from(out.code))
         }
+        #[cfg(not(feature = "extended"))]
+        ["xtask" | "provenance", ..] => Err(
+            "this command requires the extended build. Reinstall with --features extended".into(),
+        ),
         _ => Err(HELP.into()),
     }
 }
@@ -159,12 +159,6 @@ fn spec(args: &[&str]) -> Result<ExitCode, String> {
     print!("{}", out.stdout);
     eprint!("{}", out.stderr);
     Ok(ExitCode::from(out.code))
-}
-
-fn config() -> Result<toml::Table, String> {
-    let text =
-        fs::read_to_string("forgecheck.toml").map_err(|e| format!("forgecheck.toml: {e}"))?;
-    toml::parse(&text).map_err(|e| e.to_string())
 }
 
 fn tier_check(tier: &str, capture: bool) -> Result<ExitCode, String> {

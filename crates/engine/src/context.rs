@@ -10,7 +10,7 @@ pub fn discover(source: &str, names: &mut BTreeSet<String>) {
     if !source.contains("env") || !source.contains('!') {
         return;
     }
-    let tokens = xtask::mutants::schema::code(source);
+    let tokens = forgecheck_syntax::code(source);
     for window in tokens.windows(4) {
         if let [name, bang, open, key] = window
             && matches!(name.span.text(source), Some("env" | "option_env"))

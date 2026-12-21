@@ -129,3 +129,53 @@ fn operations_check_distinguishes_function_types_from_unsafe_blocks() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn extended_commands_require_explicit_build_support() {
+    for (command, usage) in [("xtask", "cargo xtask"), ("provenance", "provenance-scan")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_forgecheck"))
+            .args([command, "--invalid-command"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        let expected = if cfg!(feature = "extended") {
+            usage
+        } else {
+            "--features extended"
+        };
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+    }
+}
+
+#[test]
+fn default_build_excludes_historical_tools() {
+    for package in ["forgecheck-engine", "forgecheck"] {
+        let output = Command::new("cargo")
+            .args([
+                "tree",
+                "--locked",
+                "--offline",
+                "--edges",
+                "normal",
+                "--prefix",
+                "none",
+                "-p",
+                package,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let tree = String::from_utf8(output.stdout).unwrap();
+        for name in tree.lines().filter_map(|s| s.split_whitespace().next()) {
+            assert!(!matches!(name, "xtask" | "provenance-scan"), "{tree}");
+            if package == "forgecheck-engine" {
+                assert_ne!(name, "forgecheck-lints", "{tree}");
+            }
+        }
+    }
+}

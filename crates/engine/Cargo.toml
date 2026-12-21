@@ -1,0 +1,16 @@
+[package]
+name = "forgecheck-engine"
+version = "0.9.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+forgecheck-syntax = { path = "../syntax" }
+forgecheck-core = { path = "../core" }
+spec-coverage = { path = "../../tools/spec-coverage" }
+section-spec = { path = "../section-spec" }
+testkit = { path = "../../tools/testkit" }
+
+[lints]
+workspace = true

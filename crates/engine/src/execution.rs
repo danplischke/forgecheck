@@ -24,6 +24,7 @@ pub type Observations = BTreeMap<Link, Observation>;
 
 pub fn execute<'a>(
     root: &Path,
+    diagnostics: &mut Vec<String>,
     index: Option<&Index>,
     links: impl Iterator<Item = &'a Link>,
 ) -> Result<Observations> {
@@ -47,7 +48,7 @@ pub fn execute<'a>(
         let mut production = Hits::new();
         let mut reason = None;
         let mut status = if link.file.extension().is_some_and(|e| e == "py") {
-            runner::python_test(link)?
+            runner::python_test(link, diagnostics)?
         } else if ambiguous
             .get(&link.file)
             .is_some_and(|names| names.contains(&link.name))
@@ -61,7 +62,12 @@ pub fn execute<'a>(
             if raw.exists() {
                 fs::remove_file(&raw).map_err(|e| e.to_string())?;
             }
-            let result = runner::execute(bin, name, coverage.then_some(raw.as_path()), false)?;
+            let result = runner::execute(
+                bin,
+                name,
+                coverage.then_some(raw.as_path()),
+                runner::Mode::Test(diagnostics),
+            )?;
             if let Some(index) = index
                 && result == Status::Verified
             {

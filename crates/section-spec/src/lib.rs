@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! The specification-coverage check.
 //!
 //! A *row* states one requirement of a registered specification: an ID

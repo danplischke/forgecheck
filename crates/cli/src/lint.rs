@@ -1,9 +1,7 @@
 //! Project-owned Rust source policies.
+use forgecheck_lints::{lint_os, lint_unsafe};
+use forgecheck_syntax::toml::{Table, Value};
 use std::{path::Path, process::ExitCode};
-use xtask::{
-    lint_os, lint_unsafe,
-    toml::{Table, Value},
-};
 
 fn list<'a>(table: &'a Table, key: &str) -> Result<Vec<&'a str>, String> {
     let Some(value) = table.get(key) else {

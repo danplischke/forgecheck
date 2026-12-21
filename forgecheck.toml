@@ -5,4 +5,5 @@ fast = [
   ["cargo", "fmt", "--all", "--check"],
   ["cargo", "clippy", "--locked", "--offline", "--workspace", "--all-targets", "--", "-D", "warnings"],
   ["cargo", "test", "--locked", "--offline", "--workspace"],
+  ["cargo", "test", "--locked", "--offline", "-p", "forgecheck", "--features", "extended", "--test", "cli"],
 ]

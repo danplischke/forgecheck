@@ -83,7 +83,7 @@ impl Index {
             }
             // Moving an earlier body can change later source coordinates.
             if (text.contains("line") || text.contains("column")) && text.contains('!') {
-                let tokens = xtask::mutants::schema::code(text);
+                let tokens = forgecheck_syntax::code(text);
                 if tokens.windows(2).any(|pair| {
                     matches!(pair, [name,bang]
                     if matches!(name.span.text(text), Some("line" | "column"))

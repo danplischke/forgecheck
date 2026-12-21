@@ -4,9 +4,11 @@ version = 4
 
 [[package]]
 name = "forgecheck"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
- "forgecheck-core",
+ "forgecheck-engine",
+ "forgecheck-lints",
+ "forgecheck-syntax",
  "provenance-scan",
  "section-spec",
  "spec-coverage",
@@ -16,13 +18,39 @@ dependencies = [
 
 [[package]]
 name = "forgecheck-core"
-version = "0.8.0"
+version = "0.9.0"
+
+[[package]]
+name = "forgecheck-engine"
+version = "0.9.0"
+dependencies = [
+ "forgecheck-core",
+ "forgecheck-syntax",
+ "section-spec",
+ "spec-coverage",
+ "testkit",
+]
+
+[[package]]
+name = "forgecheck-lints"
+version = "0.9.0"
+dependencies = [
+ "forgecheck-syntax",
+ "testkit",
+]
 
 [[package]]
 name = "forgecheck-macros"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "forgecheck-core",
+]
+
+[[package]]
+name = "forgecheck-syntax"
+version = "0.9.0"
+dependencies = [
+ "testkit",
 ]
 
 [[package]]
@@ -51,5 +79,7 @@ version = "0.0.0"
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "forgecheck-lints",
+ "forgecheck-syntax",
  "testkit",
 ]

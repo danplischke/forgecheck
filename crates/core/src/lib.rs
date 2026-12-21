@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Shared syntax and outcome rules for requirement verification.
 #![no_std]
 

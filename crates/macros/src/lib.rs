@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Dependency-free requirement links for Rust test functions.
 use proc_macro::{TokenStream, TokenTree};
 use std::collections::BTreeSet;

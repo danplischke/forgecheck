@@ -10,6 +10,40 @@ forgecheck --help
 forgecheck --root ../my-project spec check
 ```
 
+The default build includes requirement verification, coverage, mutation testing, spec checks, dependency inventory, Rust lints and project tiers. Starting with v0.9, install the extended build if your tiers call `forgecheck xtask` or `forgecheck provenance`.
+
+```sh
+cargo install --path crates/cli --locked --offline --features extended
+```
+
+Both archives contain a binary named `forgecheck`. Choose one per installation. Rerun verification on each target after upgrading.
+
+## Using the engine from Rust
+
+`forgecheck-engine` owns requirement discovery, execution, evidence and policy. Its public API returns typed rows and a gate outcome. The CLI handles arguments, presentation and process exit codes. The shared `forgecheck-syntax` crate provides TOML parsing and Rust expressions. Workspace lint rules live in `forgecheck-lints`. The engine has no dependency on the lint crate or extended commands.
+
+For a local checkout, add `forgecheck-engine = { path = "../forgecheck/crates/engine" }` under dependencies. Run from the trusted workspace root. The current directory and environment are process-wide, so use separate processes to work on different roots concurrently.
+
+```rust
+use forgecheck_engine::{Request, run};
+
+fn main() -> Result<(), String> {
+    let report = run(Request::Verify(Some("REQ-427")))?;
+    for row in report.rows {
+        println!("{} {}", row.id, row.status.label());
+    }
+    for message in report.diagnostics {
+        eprintln!("{message}");
+    }
+    if report.failed {
+        return Err("verification failed".into());
+    }
+    Ok(())
+}
+```
+
+An operational error returns `Err`. A failed gate returns `Ok` with `failed = true`. Inspect row statuses for informational requests such as `Request::Report`. Failure diagnostics stay in memory and are excluded from saved evidence.
+
 ## Reading a result
 
 A verified requirement passed its configured checks. A test can exercise unrelated code and detect every mutation there. Review the assertions against the actual claim, particularly on the first run. For critical behavior add an independent oracle. Use full `verify` to gate execution. `report` is informational except for configured regressions.
@@ -73,7 +107,7 @@ A verification pass runs each distinct linked test once and shares that observat
 
 The Rust coverage and impact checks share an in-memory function index for the current invocation. Native and section-based registries discover Rust links during fingerprinting. Numbered registries retain their range-aware citation parser. All three normalize duplicate links before execution. Rust tests with competing source definitions under the same qualified name in one file are incomplete, even if only one variant compiled. Python checks the decorated function against its original source location. Wrappers that substitute another callable can be rejected.
 
-Version 0.7 stores structured JSON in the existing per-target records. Rerun full verification on each target after upgrading. Existing regression baselines remain in use. Preserve `target/forgecheck/native-registry` with the baselines in CI. Once the marker exists, deleting `requirements.toml` fails the gate. When intentionally migrating away from the native registry, review and archive the marker and baseline together. For a clean checkout, `prevent_regression = true` requires a native or legacy registry.
+Forgecheck stores structured JSON in the existing per-target records. Rerun full verification on each target after upgrading. Existing regression baselines remain in use. Preserve `target/forgecheck/native-registry` with the baselines in CI. Once the marker exists, deleting `requirements.toml` fails the gate. When intentionally migrating away from the native registry, review and archive the marker and baseline together. For a clean checkout, `prevent_regression = true` requires a native or legacy registry.
 
 Local evidence tracks the target, compiler and Cargo versions for Rust, Python interpreter identity for linked Python tests, common build flags and simple literal Rust `env!` and `option_env!` references. Use `environment = ["APP_MODE"]` under `[verification]` to track additional non-sensitive runtime inputs. Values contribute to a digest. Imported target records must match their target directory, but only the producing machine can check its environment. Treat records as trusted local artifacts.
 
@@ -163,7 +197,7 @@ only = ["crates/codec"]
 deny = ["fs", "process"]
 ```
 
-The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root` and `tier`. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.8.0` or pin a commit. The runner needs read access to this private repository.
+The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root`, `tier` and `extended`. Set `extended: "true"` for tiers using the optional commands. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.9.0` or pin a commit. The runner needs read access to this private repository.
 
 ## Rust policy
 
@@ -206,7 +240,7 @@ The benchmark warms the build, times three complete verification runs and checks
 
 ## Extended checks and development
 
-`forgecheck provenance` exposes the provenance scanner. The extended `forgecheck xtask` commands for benchmarks, mutation tests, fuzzing and platform orchestration still depend on specific workspace layouts, tools and policy tables. Use project-owned commands in tiers when those conventions differ.
+With `--features extended`, `forgecheck provenance` exposes the provenance scanner. The extended `forgecheck xtask` commands for benchmarks, mutation tests, fuzzing and platform orchestration still depend on specific workspace layouts, tools and policy tables. Use project-owned commands in tiers when those conventions differ.
 
 ```sh
 cargo run --locked --offline -p forgecheck -- check --tier fast

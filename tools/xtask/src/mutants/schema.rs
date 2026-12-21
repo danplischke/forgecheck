@@ -1050,23 +1050,7 @@ pub fn defaults(text: &str) -> Vec<String> {
 
 // ---- reading the file ------------------------------------------------
 
-/// The tokens of `text` that the parser of expressions reads: no trivia
-/// and no doc comments.
-pub fn code(text: &str) -> Vec<Token> {
-    rustlex::tokens(text)
-        .into_iter()
-        .filter(|token| {
-            !token.kind.is_trivia()
-                && !matches!(
-                    token.kind,
-                    TokenKind::OuterLineDoc
-                        | TokenKind::InnerLineDoc
-                        | TokenKind::OuterBlockDoc
-                        | TokenKind::InnerBlockDoc
-                )
-        })
-        .collect()
-}
+pub use forgecheck_syntax::{code, replacements};
 
 pub(super) fn word<'t>(text: &'t str, tokens: &[Token], at: usize) -> &'t str {
     tokens
@@ -2079,32 +2063,6 @@ impl Edit {
             | Edit::Outward { .. }
             | Edit::Remote { .. } => Genre::Constant,
         }
-    }
-}
-
-/// The replacements of a binary operator (plan 6.10, "Replacements of
-/// `binary` and `assign`").
-pub fn replacements(op: &str) -> &'static [&'static str] {
-    match op {
-        "==" => &["!="],
-        "!=" => &["=="],
-        "<" => &["<=", ">", "=="],
-        "<=" => &["<", ">=", "==", ">"],
-        ">" => &[">=", "<", "=="],
-        ">=" => &[">", "<=", "==", "<"],
-        "&&" => &["||"],
-        "||" => &["&&"],
-        "+" => &["-", "*"],
-        "-" => &["+", "/"],
-        "*" => &["+", "/"],
-        "/" => &["*", "%"],
-        "%" => &["/", "+"],
-        "&" => &["|", "^"],
-        "|" => &["&", "^"],
-        "^" => &["&", "|"],
-        "<<" => &[">>"],
-        ">>" => &["<<"],
-        _ => &[],
     }
 }
 

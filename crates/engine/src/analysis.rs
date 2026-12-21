@@ -4,6 +4,7 @@ use crate::{
     runner::{self, Binary, output},
 };
 use forgecheck_core::Status;
+use forgecheck_syntax::{self as schema, expr};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -11,7 +12,6 @@ use std::{
     process::Command,
 };
 use testkit::rustlex;
-use xtask::mutants::{expr, schema};
 
 pub type Hits = BTreeSet<(PathBuf, usize)>;
 
@@ -266,8 +266,14 @@ fn campaign(registry: &Registry, jobs: &mut [(Job<'_>, Score)]) -> Result<()> {
     for link in &links {
         let (bin, name) =
             runner::resolve(&root, &baseline, link).ok_or("missing test in mutation copy")?;
-        if runner::execute(bin, name, None, false)? != Status::Verified {
-            return Err("mutation baseline did not pass".into());
+        let mut diagnostics = Vec::new();
+        if runner::execute(bin, name, None, runner::Mode::Test(&mut diagnostics))?
+            != Status::Verified
+        {
+            return Err(format!(
+                "mutation baseline did not pass\n{}",
+                diagnostics.join("\n")
+            ));
         }
     }
     // Invert the coverage map so an unrelated test cannot kill a row's mutant.
@@ -308,7 +314,7 @@ fn campaign(registry: &Registry, jobs: &mut [(Job<'_>, Score)]) -> Result<()> {
                             std::collections::btree_map::Entry::Vacant(e) => {
                                 let (bin, name) = runner::resolve(&root, bins, link)
                                     .ok_or("test missing from mutated build")?;
-                                *e.insert(runner::execute(bin, name, None, true)?)
+                                *e.insert(runner::execute(bin, name, None, runner::Mode::Mutant)?)
                             }
                         };
                         status = status.max(observed);

@@ -99,7 +99,7 @@ pub fn build<'a>(
             continue;
         }
         let text = fs::read_to_string(&manifest).map_err(|e| e.to_string())?;
-        let table = xtask::toml::parse(&text).map_err(|e| e.to_string())?;
+        let table = forgecheck_syntax::toml::parse(&text).map_err(|e| e.to_string())?;
         let name = table
             .table("package")
             .and_then(|t| t.get("name"))
@@ -197,11 +197,16 @@ pub fn resolve<'a>(
     }
 }
 
+pub enum Mode<'a> {
+    Test(&'a mut Vec<String>),
+    Mutant,
+}
+
 pub fn execute(
     binary: &Binary,
     name: &str,
     profile: Option<&Path>,
-    mutant: bool,
+    mode: Mode<'_>,
 ) -> Result<Status> {
     let mut cmd = Command::new(&binary.exe);
     cmd.current_dir(&binary.dir)
@@ -209,7 +214,7 @@ pub fn execute(
     if let Some(path) = profile {
         cmd.env("LLVM_PROFILE_FILE", path);
     }
-    let result = if mutant {
+    let result = if matches!(mode, Mode::Mutant) {
         let mut child = cmd
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -238,7 +243,12 @@ pub fn execute(
     };
     let stdout = String::from_utf8_lossy(&result.stdout);
     if !result.status.success() {
-        eprintln!("{stdout}{}", String::from_utf8_lossy(&result.stderr));
+        if let Mode::Test(diagnostics) = mode {
+            diagnostics.push(format!(
+                "{stdout}{}",
+                String::from_utf8_lossy(&result.stderr)
+            ));
+        }
         return Ok(Status::Failed);
     }
     Ok(
@@ -253,14 +263,14 @@ pub fn execute(
     )
 }
 
-pub fn python_test(link: &Link) -> Result<Status> {
+pub fn python_test(link: &Link, diagnostics: &mut Vec<String>) -> Result<Status> {
     let result = python(&link.file)
         .arg(&link.name)
         .arg(link.line.to_string())
         .output()
         .map_err(|e| e.to_string())?;
     if !result.status.success() {
-        eprintln!("{}", String::from_utf8_lossy(&result.stderr))
+        diagnostics.push(String::from_utf8_lossy(&result.stderr).into_owned())
     }
     Ok(match result.status.code() {
         Some(0)

@@ -1,4 +1,5 @@
 //! Per-target evidence, published atomically after checking the source snapshot.
+use crate::{Report, Request, Row};
 use crate::{
     analysis,
     context::Context,
@@ -11,9 +12,8 @@ use forgecheck_core::Status;
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::Command,
 };
-use testkit::json::{Value, Writer};
 
 use crate::store::{Record, Saved, publish};
 
@@ -112,17 +112,18 @@ fn lost_overlap<'a>(
     !prior.is_empty() && !details.any(|name| prior.contains(name))
 }
 
-pub fn quote(s: &str) -> Result<String> {
-    Writer::new()
-        .write(&Value::String(s.into()))
-        .map_err(|e| format!("{e:?}"))
-}
-
-pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode> {
-    let selective = action == "selective";
-    let action = if selective { "verify" } else { action };
-    if action == "verify" && Path::new("Cargo.toml").is_file() && !Path::new("Cargo.lock").exists()
-    {
+/// Execute a request in the current workspace, returning operational errors separately.
+pub fn run(action: Request<'_>) -> Result<Report> {
+    crate::check_registry()?;
+    let mut diagnostics = Vec::new();
+    let selected = match action {
+        Request::Verify(id) => id,
+        Request::Explain(id) => Some(id),
+        _ => None,
+    };
+    let selective = action == Request::VerifyImpacted;
+    let verify = selective || matches!(action, Request::Verify(_));
+    if verify && Path::new("Cargo.toml").is_file() && !Path::new("Cargo.lock").exists() {
         runner::output(Command::new("cargo").arg("generate-lockfile"))?;
     }
     let registry = Registry::load()?;
@@ -151,7 +152,7 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
     }
     let context = Context::capture(&registry, &policy)?;
     let host = context.host.clone();
-    if action == "verify" && !policy.targets.is_empty() && !policy.targets.contains(&host) {
+    if verify && !policy.targets.is_empty() && !policy.targets.contains(&host) {
         return Err(format!("host {host} is outside the configured matrix"));
     }
     let targets = if policy.targets.is_empty() {
@@ -160,7 +161,7 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
         policy.targets.clone()
     };
     let index = (policy.coverage
-        && (action == "verify" || (action == "impact" && policy.independent.is_empty())))
+        && (verify || (action == Request::Impact && policy.independent.is_empty())))
     .then(|| Index::build(&registry.files))
     .transpose()?;
     let mut selected_rows = Vec::new();
@@ -168,7 +169,7 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
         if selected.is_some_and(|s| s != id) {
             continue;
         }
-        if selective || action == "impact" {
+        if selective || action == Request::Impact {
             let hash = registry.row_hash(id, row)?;
             let baseline = record_path(&dir, "previously-verified", id);
             let previous = if policy.ratchet && baseline.exists() {
@@ -204,7 +205,7 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
         }
         selected_rows.push((id, row));
     }
-    if action == "verify" {
+    if verify {
         runner::ensure_dir(&dir)?;
         if Path::new("requirements.toml").is_file() {
             publish(&dir.join("native-registry"), "requirements.toml")?;
@@ -218,6 +219,7 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
         }
         let observations = execution::execute(
             &root,
+            &mut diagnostics,
             index.as_ref(),
             selected_rows.iter().flat_map(|(_, row)| row.links.iter()),
         )?;
@@ -305,7 +307,7 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
             details.extend(record.details);
         }
         if policy.ratchet {
-            if status == Status::Verified && action == "verify" {
+            if status == Status::Verified && verify {
                 publish(
                     &baseline,
                     &format!(
@@ -320,51 +322,25 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
             }
         }
         overall = overall.max(status);
-        if action == "next" && status == Status::Verified {
+        if action == Request::Next && status == Status::Verified {
             continue;
         }
-        if json {
-            let lines = details
-                .iter()
-                .map(|s| quote(s))
-                .collect::<Result<Vec<_>>>()?;
-            reports.push(format!(
-                r#"{{"id":{},"description":{},"source":{},"status":{},"details":[{}]}}"#,
-                quote(id)?,
-                quote(&row.description)?,
-                row.source
-                    .as_deref()
-                    .map(quote)
-                    .transpose()?
-                    .unwrap_or_else(|| "null".into()),
-                quote(status.label())?,
-                lines.join(",")
-            ));
-        } else {
-            println!("{id}  {}  {}", status.label(), row.description);
-            if let Some(source) = &row.source {
-                println!("  {source}");
-            }
-            for line in details {
-                if action == "explain" || !line.starts_with("hit ") {
-                    println!("  {line}");
-                }
-            }
-        }
-        if action == "next" {
+        reports.push(Row {
+            id: id.clone(),
+            description: row.description.clone(),
+            source: row.source.clone(),
+            status,
+            details,
+        });
+        if action == Request::Next {
             break;
         }
     }
-    if json {
-        println!("[{}]", reports.join(","));
-    }
-    Ok(
-        if (action == "verify" || (policy.ratchet && action == "report" && reports_regressed))
-            && overall != Status::Verified
-        {
-            ExitCode::FAILURE
-        } else {
-            ExitCode::SUCCESS
-        },
-    )
+    let failed = (verify || (policy.ratchet && action == Request::Report && reports_regressed))
+        && overall != Status::Verified;
+    Ok(Report {
+        rows: reports,
+        diagnostics,
+        failed,
+    })
 }

@@ -1,11 +1,11 @@
 //! Registry parsing, source inventory, and conservative cache invalidation.
+use forgecheck_syntax::toml::{self, Table, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
 use testkit::{rustlex, sha256};
-use xtask::toml::{self, Table, Value};
 
 pub type Result<T> = std::result::Result<T, String>;
 

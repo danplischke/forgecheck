@@ -13,7 +13,7 @@ pub mod diff;
 pub mod drive;
 pub mod environment;
 pub mod exclude;
-pub mod expr;
+pub use forgecheck_syntax::expr;
 #[cfg(test)]
 mod expr_tests;
 pub mod files;

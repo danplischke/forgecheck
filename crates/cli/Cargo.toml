@@ -1,16 +1,21 @@
 [package]
 name = "forgecheck"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+extended = ["dep:xtask", "dep:provenance-scan"]
+
 [dependencies]
-forgecheck-core = { path = "../core" }
+forgecheck-syntax = { path = "../syntax" }
+forgecheck-lints = { path = "../lints" }
+forgecheck-engine = { path = "../engine" }
 spec-coverage = { path = "../../tools/spec-coverage" }
 section-spec = { path = "../section-spec" }
-provenance-scan = { path = "../../tools/provenance-scan" }
-xtask = { path = "../../tools/xtask" }
+provenance-scan = { optional = true, path = "../../tools/provenance-scan" }
+xtask = { optional = true, path = "../../tools/xtask" }
 testkit = { path = "../../tools/testkit" }
 
 [lints]
