@@ -170,7 +170,7 @@ Each supported site gets one replacement. Comparisons move the equality boundary
 
 A result such as `survived src/lib.rs:8:14 + -> -` means the linked tests passed with subtraction at line 8, column 14. Check whether a different input would distinguish the two operations. Equivalent changes can survive, and coverage is measured per line, so a short-circuited expression can appear on a covered line.
 
-Any survivor fails verification. Only conclusive runs enter the detected fraction. An unbuildable change, timeout or abnormal exit leaves evidence incomplete unless another change survived. Having no supported sites also leaves evidence incomplete.
+Any survivor fails verification. Only conclusive runs enter the detected fraction. An unbuildable change, timeout or abnormal exit leaves evidence incomplete unless another change survived. Having no supported sites also leaves evidence incomplete. So does a covered function that Forgecheck cannot parse, reported as `not mutated`, but only for the requirements that reach it.
 
 ## Quality gates
 

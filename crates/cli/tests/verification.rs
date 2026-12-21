@@ -879,3 +879,65 @@ fn misconfigured_checks_are_errors() {
     );
     p.run(&["verify"], 0);
 }
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn macros_in_type_position_do_not_stop_mutation() {
+    let p = Project::new("type-macro");
+    p.rust();
+    p.write("forgecheck.toml", "[verification]\nmutation=true\n");
+    p.write(
+        "src/lib.rs",
+        r#"macro_rules! word { () => { u32 } }
+pub fn over(a: u32) -> bool {
+    let limit: word![] = 1;
+    a as word!() > limit
+}
+// spec: R1
+#[test] fn limit(){assert!(!over(1));assert!(over(2));}
+"#,
+    );
+    assert!(p.run(&["verify"], 0).contains("1/1 detected"));
+}
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn an_unreadable_function_only_affects_requirements_that_reach_it() {
+    let p = Project::new("unreadable");
+    p.rust();
+    p.write("forgecheck.toml", "[verification]\nmutation=true\n");
+    p.write(
+        "requirements.toml",
+        "[[requirement]]\nid='DEEP'\ndescription='nested beyond the parser limit'\n[[requirement]]\nid='PLAIN'\ndescription='ordinary code'\n[[requirement]]\nid='WEAK'\ndescription='reaches both and misses a mutant'\n",
+    );
+    p.write(
+        "src/lib.rs",
+        &format!(
+            r#"#![allow(unused_parens)]
+pub fn deep(a: u32) -> bool {{
+    {}a{} > 1
+}}
+pub fn plain(a: u32) -> bool {{
+    a > 1
+}}
+// spec: DEEP
+#[test] fn deep_limit(){{assert!(!deep(1));assert!(plain(2)&&!plain(1));}}
+// spec: PLAIN
+#[test] fn plain_limit(){{assert!(!plain(1));}}
+// spec: WEAK
+#[test] fn weak(){{assert!(deep(2)&&plain(2));}}
+"#,
+            "(".repeat(130),
+            ")".repeat(130)
+        ),
+    );
+    let report = p.run(&["verify"], 1);
+    assert!(report.contains("DEEP  incomplete"), "{report}");
+    assert!(
+        report.contains("not mutated src/lib.rs:2 deep:"),
+        "{report}"
+    );
+    assert!(report.contains("PLAIN  verified"), "{report}");
+    // A survivor outranks the function that could not be read.
+    assert!(report.contains("WEAK  failed"), "{report}");
+}
