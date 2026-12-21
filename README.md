@@ -69,7 +69,9 @@ With an existing TSV registry and no requirements.toml, `verify ID` reads tested
 
 ## Evidence integrity
 
-A verification pass runs each distinct linked test once and shares that observation and coverage with its requirements. Mutation campaigns and independent verifiers still run per requirement. Rust tests with competing source definitions under the same qualified name in one file are incomplete, even if only one variant compiled. Python checks the decorated function against its original source location. Wrappers that substitute another callable can be rejected.
+A verification pass runs each distinct linked test once and shares that observation and coverage with its requirements. Requirements targeting the same Cargo package set share a mutation workspace and baseline. Forgecheck builds each covered mutation once per group and runs each needed test at most once against that change. Each requirement receives credit only from its own linked tests. Independent verifiers still run per requirement.
+
+The Rust coverage and impact checks share an in-memory function index for the current invocation. Native and section-based registries discover Rust links during fingerprinting. Numbered registries retain their range-aware citation parser. All three normalize duplicate links before execution. Rust tests with competing source definitions under the same qualified name in one file are incomplete, even if only one variant compiled. Python checks the decorated function against its original source location. Wrappers that substitute another callable can be rejected.
 
 Version 0.7 stores structured JSON in the existing per-target records. Rerun full verification on each target after upgrading. Existing regression baselines remain in use. Preserve `target/forgecheck/native-registry` with the baselines in CI. Once the marker exists, deleting `requirements.toml` fails the gate. When intentionally migrating away from the native registry, review and archive the marker and baseline together. For a clean checkout, `prevent_regression = true` requires a native or legacy registry.
 
@@ -161,7 +163,7 @@ only = ["crates/codec"]
 deny = ["fs", "process"]
 ```
 
-The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root` and `tier`. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.7.0` or pin a commit. The runner needs read access to this private repository.
+The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root` and `tier`. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.8.0` or pin a commit. The runner needs read access to this private repository.
 
 ## Rust policy
 
@@ -189,6 +191,18 @@ A matching quote and test tag demonstrate traceability. Run the tests on each su
 Run `forgecheck deps list > candidate.deps`. Review the output and copy approved lines to `forgecheck.deps`. Run `forgecheck deps check` to reject additions. An empty file permits only local packages inside the project.
 
 The inventory uses Cargo metadata for one locked workspace, all features and no platform filter. It records external names, versions and sources, plus each local crate's direct dependencies by kind. A dependency approved as transitive still needs a direct entry to be used by a local crate. Review changed parent relationships separately and run the tool for each independent workspace.
+
+## Measuring shared execution
+
+Build the release binary, install LLVM tools matching rustc and run the benchmark from the checkout.
+
+```sh
+cargo build --release --locked --offline -p forgecheck
+python3 benchmarks/shared.py target/release/forgecheck
+python3 benchmarks/shared.py target/release/forgecheck --coverage-only --rows 100
+```
+
+The benchmark warms the build, times three complete verification runs and checks the evidence count. It measures reuse when requirements share a test. Projects with disjoint tests or different Cargo package sets will see different costs. Tests must tolerate sharing a workspace. Run individual requirements separately if they depend on mutable state.
 
 ## Extended checks and development
 

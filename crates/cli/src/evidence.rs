@@ -20,11 +20,10 @@ use crate::store::{Record, Saved, publish};
 fn measure(
     id: &str,
     row: &Requirement,
-    registry: &Registry,
     policy: &Policy,
     observations: &execution::Observations,
     index: Option<&Index>,
-) -> Result<Record> {
+) -> Result<(Record, analysis::Hits)> {
     let mut status = Status::Verified;
     let mut details = vec![];
     let mut observed_lines = analysis::Hits::new();
@@ -56,15 +55,7 @@ fn measure(
             "{} implementation lines observed",
             production.len()
         ));
-        if policy.mutation && status == Status::Verified {
-            status = status.max(analysis::mutations(
-                registry,
-                &row.links,
-                &production,
-                &mut details,
-            )?);
-        }
-        for (path, line) in production {
+        for (path, line) in &production {
             details.push(format!("hit {}:{line}", path.display()));
         }
     }
@@ -82,19 +73,23 @@ fn measure(
         details.push(format!("verifier {program}: {}", outcome.label()));
         status = status.max(outcome);
     }
-    let scope = if status == Status::Verified
+    let scope = if policy.independent.is_empty()
+        && status == Status::Verified
         && let Some(index) = index
     {
         index.capture(id, row, &observed_lines)?
     } else {
         None
     };
-    Ok(Record {
-        status,
-        details,
-        functions: functions.into_iter().collect(),
-        scope,
-    })
+    Ok((
+        Record {
+            status,
+            details,
+            functions: functions.into_iter().collect(),
+            scope,
+        },
+        production,
+    ))
 }
 
 fn record_path(dir: &Path, target: &str, id: &str) -> PathBuf {
@@ -164,10 +159,10 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
     } else {
         policy.targets.clone()
     };
-    let index =
-        (policy.coverage && policy.independent.is_empty() && matches!(action, "verify" | "impact"))
-            .then(|| Index::build(&registry.files))
-            .transpose()?;
+    let index = (policy.coverage
+        && (action == "verify" || (action == "impact" && policy.independent.is_empty())))
+    .then(|| Index::build(&registry.files))
+    .transpose()?;
     let mut selected_rows = Vec::new();
     for (id, row) in &registry.requirements {
         if selected.is_some_and(|s| s != id) {
@@ -222,19 +217,31 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
             )?;
         }
         let observations = execution::execute(
-            &registry,
             &root,
-            policy.coverage,
+            index.as_ref(),
             selected_rows.iter().flat_map(|(_, row)| row.links.iter()),
         )?;
         let mut pending = Vec::new();
         for (id, row) in &selected_rows {
-            let record = measure(id, row, &registry, &policy, &observations, index.as_ref())?;
+            let (record, hits) = measure(id, row, &policy, &observations, index.as_ref())?;
             pending.push((
                 record_path(&dir, &host, id),
                 registry.row_hash(id, row)?,
                 record,
+                hits,
             ));
+        }
+        if policy.mutation {
+            let jobs = selected_rows.iter().zip(pending.iter_mut()).filter_map(
+                |((_, row), (_, _, record, hits))| {
+                    (record.status == Status::Verified).then_some(analysis::Job {
+                        links: &row.links,
+                        hits,
+                        record,
+                    })
+                },
+            );
+            analysis::mutations(&registry, jobs)?;
         }
         let after = Registry::load()?;
         if after.fingerprint != registry.fingerprint
@@ -247,7 +254,7 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
         {
             return Err("workspace changed during verification, rerun".into());
         }
-        for (path, hash, record) in pending {
+        for (path, hash, record, _) in pending {
             record.save(&path, &hash, &context)?;
         }
     }

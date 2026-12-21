@@ -543,3 +543,43 @@ fn integrity_declared_environment_and_target_are_bound_to_evidence() {
             .contains("failed")
     );
 }
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn shared_mutants_preserve_each_requirements_own_verdict() {
+    let p = split("mutation-plan");
+    p.write("requirements.toml",&format!("{PAIR}[[requirement]]\nid='R3'\ndescription='shared'\n[[requirement]]\nid='R4'\ndescription='other function'\n"));
+    p.write("forgecheck.toml", "[verification]\nmutation=true\n");
+    let source = r#"pub fn positive(a:i32)->bool { a > 0 }
+pub fn double(a:i32)->i32 { a + a }
+// spec: R1
+#[test] fn strong(){assert!(!positive(0));}
+// spec: R2,R3
+#[test] fn weak(){assert!(positive(1));}
+// spec: R4
+#[test] fn other(){assert_eq!(double(2),4);}"#;
+    p.write("src/lib.rs", source);
+    let all = p.run(&["verify", "--json"], 1);
+    let mut individual = vec![];
+    for (id, code) in [("R1", 0), ("R2", 1), ("R3", 1), ("R4", 0)] {
+        let single = p.run(&["verify", id, "--json"], code);
+        assert!(
+            single.contains(if code == 0 {
+                "1/1 detected"
+            } else {
+                "0/1 detected"
+            }),
+            "{single}"
+        );
+        individual.push(
+            single
+                .trim()
+                .trim_start_matches('[')
+                .strip_suffix(']')
+                .unwrap()
+                .to_string(),
+        );
+    }
+    assert_eq!(all.trim(), format!("[{}]", individual.join(",")));
+    assert_eq!(fs::read_to_string(p.0.join("src/lib.rs")).unwrap(), source);
+}

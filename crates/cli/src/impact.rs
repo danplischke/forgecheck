@@ -1,10 +1,19 @@
-//! Advisory change selection. Never refresh evidence without executing a test.
+//! Shared function ranges for coverage and advisory change selection.
 use crate::{
     analysis::Hits,
     registry::{self, Requirement, Result},
 };
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 use testkit::{rustlex, sha256};
+
+struct FunctionRange {
+    start: usize,
+    end: usize,
+    name: String,
+}
 
 struct Body {
     start: usize,
@@ -16,6 +25,7 @@ struct Body {
 #[derive(Default)]
 pub struct Index {
     surrounding: String,
+    production: BTreeMap<PathBuf, Vec<FunctionRange>>,
     bodies: BTreeMap<PathBuf, Vec<Body>>,
     digests: Vec<String>,
 }
@@ -36,6 +46,41 @@ impl Index {
             let Ok(text) = std::str::from_utf8(&data) else {
                 return Ok(data);
             };
+            let Ok(items) = rustlex::items(text) else {
+                return Ok(data);
+            };
+            let mut functions = items.functions;
+            functions.sort_by_key(|f| f.span.start);
+            if !path.components().any(|c| c.as_os_str() == "tests") {
+                let starts: Vec<_> = std::iter::once(0)
+                    .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                    .collect();
+                let line = |offset| starts.partition_point(|start| *start <= offset);
+                let mut ranges = vec![];
+                let mut end = 0;
+                for f in &functions {
+                    let Some(body) = f.body else { continue };
+                    if f.span.start < end {
+                        continue;
+                    }
+                    end = body.end;
+                    if f.test
+                        || f.cfg_test
+                        || f.attributes.iter().any(|a| {
+                            a.text(text)
+                                .is_some_and(|s| s.contains("verifies") || s.contains("::test"))
+                        })
+                    {
+                        continue;
+                    }
+                    ranges.push(FunctionRange {
+                        start: line(body.start),
+                        end: line(body.end),
+                        name: f.name.to_string(),
+                    });
+                }
+                index.production.insert(path.to_owned(), ranges);
+            }
             // Moving an earlier body can change later source coordinates.
             if (text.contains("line") || text.contains("column")) && text.contains('!') {
                 let tokens = xtask::mutants::schema::code(text);
@@ -47,11 +92,6 @@ impl Index {
                     return Ok(data);
                 }
             }
-            let Ok(items) = rustlex::items(text) else {
-                return Ok(data);
-            };
-            let mut functions = items.functions;
-            functions.sort_by_key(|f| f.span.start);
             let mut surrounding = Vec::new();
             let mut cursor = 0;
             let mut line = 1;
@@ -93,6 +133,21 @@ impl Index {
             Ok(surrounding)
         })?;
         Ok(index)
+    }
+
+    pub fn implementation_hits(&self, hits: &Hits, names: &mut BTreeSet<String>) -> Hits {
+        let mut production = Hits::new();
+        for (path, line) in hits {
+            let Some(ranges) = self.production.get(path) else {
+                continue;
+            };
+            let first = ranges.partition_point(|f| f.end < *line);
+            for f in ranges.iter().skip(first).take_while(|f| f.start <= *line) {
+                production.insert((path.clone(), *line));
+                names.insert(format!("{}::{}", path.display(), f.name));
+            }
+        }
+        production
     }
 
     pub fn capture(&self, id: &str, row: &Requirement, hits: &Hits) -> Result<Option<String>> {

@@ -70,6 +70,15 @@ fn tests(command: &mut Command) -> Result<BTreeSet<String>> {
         .collect())
 }
 
+pub fn manifest(root: &Path, link: &Link) -> Result<PathBuf> {
+    link.file
+        .ancestors()
+        .skip(1)
+        .map(|p| root.join(p).join("Cargo.toml"))
+        .find(|p| p.is_file())
+        .ok_or_else(|| "missing Cargo manifest".into())
+}
+
 pub fn build<'a>(
     root: &Path,
     coverage: bool,
@@ -83,14 +92,12 @@ pub fn build<'a>(
         "--message-format=json-render-diagnostics",
     ]);
     let mut packages = BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for link in links.filter(|l| l.file.extension().is_some_and(|e| e == "rs")) {
-        let manifest = link
-            .file
-            .ancestors()
-            .skip(1)
-            .map(|p| root.join(p).join("Cargo.toml"))
-            .find(|p| p.is_file())
-            .ok_or("missing Cargo manifest")?;
+        let manifest = manifest(root, link)?;
+        if !seen.insert(manifest.clone()) {
+            continue;
+        }
         let text = fs::read_to_string(&manifest).map_err(|e| e.to_string())?;
         let table = xtask::toml::parse(&text).map_err(|e| e.to_string())?;
         let name = table

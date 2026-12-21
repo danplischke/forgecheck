@@ -130,6 +130,13 @@ impl Policy {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub enum Format {
+    Native,
+    Sections,
+    Numbered,
+}
+
 pub struct Registry {
     pub requirements: BTreeMap<String, Requirement>,
     pub fingerprint: String,
@@ -348,46 +355,55 @@ impl Registry {
         let mut files = vec![];
         walk(Path::new("."), &mut files)?;
         files.sort();
+        let (mut requirements, format) = if Path::new("requirements.toml").is_file() {
+            (read_registry()?, Format::Native)
+        } else {
+            super::legacy::load()?
+        };
+        if requirements.is_empty() {
+            return Err("no tested requirements".into());
+        }
         let mut environment = BTreeSet::new();
-        let fingerprint = fingerprint_with(&files, |file, data| {
-            if file.extension().is_some_and(|s| s == "rs")
-                && let Ok(source) = std::str::from_utf8(&data)
-            {
-                super::context::discover(source, &mut environment);
+        // Discover links from the same source bytes used in the snapshot.
+        // Numbered registries have their own range-aware citation scanner.
+        let fingerprint = fingerprint_with(&files, |path, data| {
+            let links = match path.extension().and_then(|e| e.to_str()) {
+                Some("rs") => {
+                    let text = std::str::from_utf8(&data)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    super::context::discover(text, &mut environment);
+                    if format == Format::Numbered
+                        || (format == Format::Sections && path.starts_with("tools/spec-coverage"))
+                    {
+                        return Ok(data);
+                    }
+                    rust_links(path, text)?
+                }
+                Some("py")
+                    if format == Format::Native
+                        && std::str::from_utf8(&data)
+                            .is_ok_and(|s| s.contains("forgecheck.verifies")) =>
+                {
+                    super::runner::python_links(path)?
+                }
+                _ => return Ok(data),
+            };
+            for (id, link) in links {
+                if let Some(row) = requirements.get_mut(&id) {
+                    row.links.push(link)
+                } else if format == Format::Native {
+                    return Err(format!(
+                        "{}:{} unknown requirement {id}",
+                        path.display(),
+                        link.line
+                    ));
+                }
             }
             Ok(data)
         })?;
-        if !Path::new("requirements.toml").is_file() {
-            let requirements = super::legacy::load(&files)?;
-            if requirements.is_empty() {
-                return Err("no tested requirements".into());
-            }
-            return Ok(Self {
-                requirements,
-                fingerprint,
-                environment,
-                files,
-            });
-        }
-        let mut requirements = read_registry()?;
-        for path in &files {
-            if !matches!(path.extension().and_then(|s| s.to_str()), Some("rs" | "py")) {
-                continue;
-            }
-            let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let links = if path.extension().is_some_and(|s| s == "rs") {
-                rust_links(path, &text)?
-            } else if text.contains("forgecheck.verifies") {
-                super::runner::python_links(path)?
-            } else {
-                continue;
-            };
-            for (id, link) in links {
-                let row = requirements.get_mut(&id).ok_or_else(|| {
-                    format!("{}:{} unknown requirement {id}", path.display(), link.line)
-                })?;
-                row.links.push(link);
-            }
+        for row in requirements.values_mut() {
+            row.links.sort();
+            row.links.dedup();
         }
         Ok(Self {
             requirements,

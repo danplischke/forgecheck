@@ -5,7 +5,7 @@ use crate::{
 };
 use forgecheck_core::Status;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
     process::Command,
@@ -74,6 +74,7 @@ impl Drop for Sandbox {
 }
 
 struct Mutation {
+    line: usize,
     span: rustlex::Span,
     replacement: String,
     description: String,
@@ -145,6 +146,7 @@ fn sites(text: &str, lines: &BTreeSet<usize>) -> Result<Vec<Mutation>> {
                 + 1;
             let target = if to.is_empty() { "removed" } else { to };
             changes.push(Mutation {
+                line: n,
                 span,
                 replacement,
                 description: format!("{n}:{column} {from} -> {target}"),
@@ -154,12 +156,85 @@ fn sites(text: &str, lines: &BTreeSet<usize>) -> Result<Vec<Mutation>> {
     Ok(changes)
 }
 
-pub fn mutations(
-    registry: &Registry,
-    links: &[Link],
-    hits: &Hits,
-    details: &mut Vec<String>,
-) -> Result<Status> {
+pub struct Job<'a> {
+    pub links: &'a [Link],
+    pub hits: &'a Hits,
+    pub record: &'a mut crate::store::Record,
+}
+
+#[derive(Default)]
+struct Score {
+    detected: usize,
+    survived: usize,
+    invalid: usize,
+    inconclusive: usize,
+}
+impl Score {
+    fn observe(&mut self, outcome: Option<Status>) -> &'static str {
+        match outcome {
+            Some(Status::Failed) => {
+                self.detected += 1;
+                "detected"
+            }
+            Some(Status::Verified) => {
+                self.survived += 1;
+                "survived"
+            }
+            Some(Status::Incomplete) => {
+                self.inconclusive += 1;
+                "inconclusive"
+            }
+            None => {
+                self.invalid += 1;
+                "unbuildable"
+            }
+        }
+    }
+    fn finish(self, record: &mut crate::store::Record) {
+        let total = self.detected + self.survived;
+        record.details.push(format!(
+            "mutations {}/{total} detected, {} unbuildable, {} inconclusive",
+            self.detected, self.invalid, self.inconclusive
+        ));
+        let status = if self.survived > 0 {
+            Status::Failed
+        } else if total == 0 || self.invalid > 0 || self.inconclusive > 0 {
+            Status::Incomplete
+        } else {
+            Status::Verified
+        };
+        record.status = record.status.max(status);
+    }
+}
+
+fn rust_links(links: &[Link]) -> impl Iterator<Item = &Link> {
+    links
+        .iter()
+        .filter(|l| l.file.extension().is_some_and(|e| e == "rs"))
+}
+
+pub fn mutations<'a>(registry: &Registry, jobs: impl Iterator<Item = Job<'a>>) -> Result<()> {
+    // Different package sets can change Cargo feature unification.
+    let mut groups = BTreeMap::new();
+    for job in jobs {
+        let packages = rust_links(job.links)
+            .map(|link| runner::manifest(Path::new("."), link))
+            .collect::<Result<BTreeSet<_>>>()?;
+        groups
+            .entry(packages)
+            .or_insert_with(Vec::new)
+            .push((job, Score::default()));
+    }
+    for mut group in groups.into_values() {
+        campaign(registry, &mut group)?;
+        for (job, score) in group {
+            score.finish(job.record);
+        }
+    }
+    Ok(())
+}
+
+fn campaign(registry: &Registry, jobs: &mut [(Job<'_>, Score)]) -> Result<()> {
     // Sibling copies preserve relative paths to external workspace dependencies.
     let workspace = env::current_dir().map_err(|e| e.to_string())?;
     let parent = workspace
@@ -182,36 +257,37 @@ pub fn mutations(
         }
         fs::copy(file, dest).map_err(|e| e.to_string())?;
     }
-    let linked: Vec<_> = links
+    let links: BTreeSet<_> = jobs
         .iter()
-        .filter(|l| l.file.extension().is_some_and(|e| e == "rs"))
+        .flat_map(|(job, _)| rust_links(job.links))
+        .cloned()
         .collect();
     let baseline = runner::build(&root, false, links.iter())?;
-    for link in &linked {
+    for link in &links {
         let (bin, name) =
             runner::resolve(&root, &baseline, link).ok_or("missing test in mutation copy")?;
         if runner::execute(bin, name, None, false)? != Status::Verified {
             return Err("mutation baseline did not pass".into());
         }
     }
-    let mut total = 0;
-    let mut killed = 0;
-    let mut invalid = 0;
-    let mut inconclusive = 0;
-    let files: BTreeSet<_> = hits.iter().map(|(f, _)| f).collect();
-    for file in files {
-        if !registry.files.contains(file)
-            || file.components().any(|part| part.as_os_str() == "tests")
-        {
-            continue;
+    // Invert the coverage map so an unrelated test cannot kill a row's mutant.
+    let mut owners: BTreeMap<&PathBuf, BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
+    for (id, (job, _)) in jobs.iter().enumerate() {
+        for (file, line) in job.hits {
+            owners
+                .entry(file)
+                .or_default()
+                .entry(*line)
+                .or_default()
+                .push(id);
         }
+    }
+    for (file, by_line) in owners {
         let text = fs::read_to_string(file).map_err(|e| e.to_string())?;
-        let lines = hits
-            .iter()
-            .filter_map(|(f, n)| (f == file).then_some(*n))
-            .collect();
+        let lines = by_line.keys().copied().collect();
         let dest = root.join(file);
         for Mutation {
+            line,
             span,
             replacement,
             description,
@@ -221,51 +297,38 @@ pub fn mutations(
             changed.replace_range(span.start..span.end, &replacement);
             fs::write(&dest, changed).map_err(|e| e.to_string())?;
             let result = runner::build(&root, false, links.iter());
-            if let Ok(bins) = result {
-                let mut outcome = Status::Verified;
-                for link in &linked {
-                    let (bin, name) = runner::resolve(&root, &bins, link)
-                        .ok_or("test missing from mutated build")?;
-                    outcome = outcome.max(runner::execute(bin, name, None, true)?);
-                    if outcome == Status::Failed {
-                        break;
+            let mut outcomes = BTreeMap::new();
+            for id in by_line.get(&line).ok_or("unowned mutation")? {
+                let (job, score) = jobs.get_mut(*id).ok_or("invalid mutation owner")?;
+                let outcome = if let Ok(bins) = &result {
+                    let mut status = Status::Verified;
+                    for link in rust_links(job.links) {
+                        let observed = match outcomes.entry(link.clone()) {
+                            std::collections::btree_map::Entry::Occupied(e) => *e.get(),
+                            std::collections::btree_map::Entry::Vacant(e) => {
+                                let (bin, name) = runner::resolve(&root, bins, link)
+                                    .ok_or("test missing from mutated build")?;
+                                *e.insert(runner::execute(bin, name, None, true)?)
+                            }
+                        };
+                        status = status.max(observed);
+                        if status == Status::Failed {
+                            break;
+                        }
                     }
-                }
-                let verdict = match outcome {
-                    Status::Failed => {
-                        killed += 1;
-                        total += 1;
-                        "detected"
-                    }
-                    Status::Verified => {
-                        total += 1;
-                        "survived"
-                    }
-                    Status::Incomplete => {
-                        inconclusive += 1;
-                        "inconclusive"
-                    }
+                    Some(status)
+                } else {
+                    None
                 };
-                details.push(format!("{verdict} {}:{description}", file.display()));
-            } else {
-                invalid += 1;
-                details.push(format!("unbuildable {}:{description}", file.display()));
+                let verdict = score.observe(outcome);
+                job.record
+                    .details
+                    .push(format!("{verdict} {}:{description}", file.display()));
             }
             fs::write(&dest, &text).map_err(|e| e.to_string())?;
         }
     }
-    details.push(format!(
-        "mutations {killed}/{total} detected, {invalid} unbuildable, {inconclusive} inconclusive"
-    ));
-    Ok(
-        if total == 0 || (total == killed && (invalid > 0 || inconclusive > 0)) {
-            Status::Incomplete
-        } else if total == killed {
-            Status::Verified
-        } else {
-            Status::Failed
-        },
-    )
+    Ok(())
 }
 
 #[cfg(test)]

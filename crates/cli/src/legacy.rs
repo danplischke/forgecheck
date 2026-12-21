@@ -1,15 +1,15 @@
 //! Reuse existing specification registries without generating duplicate requirement files.
-use crate::registry::{Link, Requirement, Result};
+use crate::registry::{Format, Link, Requirement, Result};
 use spec_coverage::{DiskTree, registry, rows, tags};
 use std::{collections::BTreeMap, fs, path::Path};
 
 type Rows = BTreeMap<String, Requirement>;
 
-pub fn load(files: &[std::path::PathBuf]) -> Result<Rows> {
+pub fn load() -> Result<(Rows, Format)> {
     let docs = fs::read_to_string("spec-coverage/documents.tsv")
         .map_err(|e| format!("no requirements.toml or readable specification registry: {e}"))?;
     if docs.starts_with("name\tkind\t") {
-        return numbered(&docs);
+        return Ok((numbered(&docs)?, Format::Numbered));
     }
     let (documents, errors) = section_spec::documents(&docs);
     if !errors.is_empty() {
@@ -32,17 +32,7 @@ pub fn load(files: &[std::path::PathBuf]) -> Result<Rows> {
             }
         }
     }
-    for file in files.iter().filter(|p| {
-        p.extension().is_some_and(|s| s == "rs") && !p.starts_with("tools/spec-coverage")
-    }) {
-        let text = fs::read_to_string(file).map_err(|e| e.to_string())?;
-        for (id, link) in crate::registry::rust_links(file, &text)? {
-            if let Some(row) = result.get_mut(&id) {
-                row.links.push(link)
-            }
-        }
-    }
-    Ok(result)
+    Ok((result, Format::Sections))
 }
 
 fn add(rows: &mut Rows, id: &str, path: &str, line: usize) -> Result<()> {
