@@ -76,5 +76,18 @@ pub fn check_registry() -> Result<(), String> {
 pub fn config() -> Result<toml::Table, String> {
     let text =
         fs::read_to_string("forgecheck.toml").map_err(|e| format!("forgecheck.toml: {e}"))?;
-    toml::parse(&text).map_err(|e| e.to_string())
+    let config = toml::parse(&text).map_err(|e| e.to_string())?;
+    // A misspelled section must not silently disable the checks it configures.
+    for entry in &config.entries {
+        if !matches!(
+            entry.key.as_str(),
+            "lint" | "platforms" | "policy" | "tiers" | "verification"
+        ) {
+            return Err(format!(
+                "forgecheck.toml:{}: unknown section {}",
+                entry.line, entry.key
+            ));
+        }
+    }
+    Ok(config)
 }

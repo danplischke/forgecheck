@@ -721,3 +721,161 @@ fn requirement_json_contract_and_exit_codes() {
         Value::String(_)
     ));
 }
+
+const MODULE: &str = "pub fn over(a:u32)->bool{ a > 1 }\n";
+const BROKEN: &str = "pub fn over(_a:u32)->bool{ true }\n";
+
+fn module_user(name: &str, module: &str) -> Project {
+    let p = Project::new(name);
+    p.rust();
+    p.write(
+        "src/lib.rs",
+        &format!(
+            "pub mod {module};\n// spec: R1\n#[test] fn limit(){{assert!(!{module}::over(1));assert!({module}::over(2));}}\n"
+        ),
+    );
+    p
+}
+
+#[test]
+fn integrity_source_modules_named_like_build_folders_are_tracked() {
+    for module in ["target", "venv"] {
+        let p = module_user(&format!("named-{module}"), module);
+        let file = format!("src/{module}/mod.rs");
+        fs::create_dir(p.0.join("src").join(module)).unwrap();
+        p.write(&file, MODULE);
+        p.run(&["verify"], 0);
+        assert!(p.run(&["report"], 0).contains("R1  verified"));
+        p.write(&file, BROKEN);
+        assert!(p.run(&["report"], 0).contains("stale evidence"), "{module}");
+        p.run(&["verify"], 1);
+    }
+}
+
+#[test]
+fn integrity_nested_build_output_does_not_invalidate_evidence() {
+    let p = Project::new("nested-output");
+    p.rust();
+    p.write("src/lib.rs", RUST);
+    for (dir, marker) in [
+        ("a/target", "CACHEDIR.TAG"),
+        ("b/target", ".rustc_info.json"),
+        ("c/target/forgecheck", "workspace.lock"),
+        ("d/venv", "pyvenv.cfg"),
+    ] {
+        fs::create_dir_all(p.0.join(dir)).unwrap();
+        p.write(&format!("{dir}/{marker}"), "");
+    }
+    p.run(&["verify"], 0);
+    for dir in ["a/target", "b/target", "c/target", "d/venv"] {
+        p.write(&format!("{dir}/output"), "changed");
+    }
+    assert!(p.run(&["report"], 0).contains("R1  verified"));
+}
+
+#[cfg(unix)]
+#[test]
+fn integrity_symlinked_sources_are_tracked() {
+    use std::os::unix::fs::symlink;
+    let outside = Project::new("link-source");
+    let p = module_user("link-user", "linked");
+    // One link to a file and one to a directory, both outside the workspace.
+    for directory in [false, true] {
+        let link = if directory {
+            fs::create_dir(outside.0.join("dir")).unwrap();
+            fs::remove_file(p.0.join("src/linked.rs")).unwrap();
+            symlink(outside.0.join("dir"), p.0.join("src/linked")).unwrap();
+            "dir/mod.rs"
+        } else {
+            symlink(outside.0.join("code.rs"), p.0.join("src/linked.rs")).unwrap();
+            "code.rs"
+        };
+        outside.write(link, MODULE);
+        p.run(&["verify"], 0);
+        assert!(p.run(&["report"], 0).contains("R1  verified"));
+        outside.write(link, BROKEN);
+        assert!(p.run(&["report"], 0).contains("stale evidence"), "{link}");
+        p.run(&["verify"], 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_cycles_end_and_enclosing_links_are_rejected() {
+    use std::os::unix::fs::symlink;
+    let p = Project::new("link-cycle");
+    p.rust();
+    p.write("src/lib.rs", RUST);
+    fs::create_dir(p.0.join("a")).unwrap();
+    fs::create_dir(p.0.join("b")).unwrap();
+    symlink("..", p.0.join("src/up")).unwrap();
+    symlink("../b", p.0.join("a/b")).unwrap();
+    symlink("../a", p.0.join("b/a")).unwrap();
+    symlink("missing", p.0.join("dangling")).unwrap();
+    // An alias of an annotated file is not a second linked test.
+    symlink("src/lib.rs", p.0.join("alias.rs")).unwrap();
+    p.run(&["verify"], 0);
+    // Links into build output are build output.
+    symlink("target/forgecheck", p.0.join("records")).unwrap();
+    p.run(&["verify"], 0);
+    symlink("../..", p.0.join("src/outer")).unwrap();
+    assert!(
+        p.run(&["report", "--json"], 2)
+            .contains("contains the workspace")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn mutation_covers_symlinked_and_target_modules() {
+    let outside = Project::new("mutation-source");
+    outside.write("code.rs", MODULE);
+    let p = module_user("mutation-link", "linked");
+    std::os::unix::fs::symlink(outside.0.join("code.rs"), p.0.join("src/linked.rs")).unwrap();
+    p.write("forgecheck.toml", "[verification]\nmutation=true\n");
+    assert!(p.run(&["verify"], 0).contains("1/1 detected"));
+    assert_eq!(
+        fs::read_to_string(outside.0.join("code.rs")).unwrap(),
+        MODULE
+    );
+    let p = module_user("mutation-target", "target");
+    fs::create_dir(p.0.join("src/target")).unwrap();
+    p.write("src/target/mod.rs", MODULE);
+    p.write("forgecheck.toml", "[verification]\nmutation=true\n");
+    assert!(p.run(&["verify"], 0).contains("1/1 detected"));
+}
+
+#[test]
+fn misconfigured_checks_are_errors() {
+    let p = Project::new("config");
+    p.rust();
+    p.write("src/lib.rs", RUST);
+    for (config, message) in [
+        (
+            "[verificaton]\nmutation=true\n",
+            "unknown section verificaton",
+        ),
+        (
+            "[polcy]\nprevent_regression=true\n",
+            "unknown section polcy",
+        ),
+        ("coverage=true\n", "unknown section coverage"),
+        ("[verification]\nverifier=['false']\n", "independent = true"),
+    ] {
+        p.write("forgecheck.toml", config);
+        let error = p.run(&["verify", "--json"], 2);
+        assert!(error.contains(message), "{error}");
+    }
+    p.write(
+        "forgecheck.toml",
+        "[tiers]\nfast=[['forgecheck','--version']]\n[polcy]\n",
+    );
+    p.run(&["check", "--tier", "fast"], 2);
+    // Turning a configured verifier off explicitly remains valid.
+    p.write(
+        "forgecheck.toml",
+        "[tiers]\n[lint]\n[platforms]\n[policy]\n[verification]\nindependent=false\nverifier=['false']\n",
+    );
+    p.run(&["verify"], 0);
+}
