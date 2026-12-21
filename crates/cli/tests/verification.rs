@@ -941,3 +941,57 @@ pub fn plain(a: u32) -> bool {{
     // A survivor outranks the function that could not be read.
     assert!(report.contains("WEAK  failed"), "{report}");
 }
+
+/// Cargo settings that a test can observe while it compiles and runs.
+fn cargo_settings(name: &str) -> Project {
+    let p = Project::new(name);
+    p.rust();
+    fs::create_dir(p.0.join(".cargo")).unwrap();
+    p.write(
+        ".cargo/config.toml",
+        "[build]\nbuild-dir='target/shared'\nrustflags=['--cfg','special']\n[env]\nFC_CONFIGURED='yes'\n[target.'cfg(all())']\nrunner=['unused-runner']\n",
+    );
+    p.write(
+        "build.rs",
+        "fn main(){println!(\"cargo::rustc-env=FC_GENERATED=yes\");}",
+    );
+    p.write(
+        "src/lib.rs",
+        r#"pub fn over(a: u32) -> bool { cfg!(special) && a > 1 }
+// spec: R1
+#[test] fn settings() {
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    assert_eq!(var("CARGO_MANIFEST_DIR"), env!("CARGO_MANIFEST_DIR"));
+    assert_eq!(var("CARGO_PKG_NAME"), "fixture");
+    assert_eq!(var("FC_CONFIGURED"), "yes");
+    assert_eq!(var("FC_GENERATED"), "yes");
+    assert_eq!(var("OUT_DIR"), env!("OUT_DIR"));
+    // Forgecheck's own plumbing must not leak into the test.
+    assert!(std::env::vars().all(|(_, v)| !v.contains("forgecheck/cargo")));
+    assert!(over(2) && !over(1));
+}
+"#,
+    );
+    p
+}
+
+#[test]
+fn tests_run_with_the_environment_cargo_provides() {
+    let p = cargo_settings("cargo env");
+    assert!(p.run(&["verify"], 0).contains("settings: verified"));
+}
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn coverage_and_mutation_keep_configured_compiler_flags() {
+    let p = cargo_settings("cargo flags");
+    p.write("forgecheck.toml", "[verification]\nmutation=true\n");
+    // The && and the > are both detected.
+    assert!(p.run(&["verify"], 0).contains("2/2 detected"));
+    // Cargo prefers target flags to build flags. Coverage must not merge them.
+    p.write(
+        ".cargo/config.toml",
+        "[build]\nrustflags=['--cfg','special']\n[target.'cfg(all())']\nrustflags=['--cfg','other']\n[env]\nFC_CONFIGURED='yes'\n",
+    );
+    assert!(p.run(&["verify"], 1).contains("settings: failed"));
+}
