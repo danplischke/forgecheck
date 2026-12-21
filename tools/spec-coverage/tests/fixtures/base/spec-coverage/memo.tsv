@@ -1,0 +1,5 @@
+id	loc	quote	versions	status	phase	note	rw
+memo:1:1	L1/L3	A memo is a sequence of lines.	-	planned	E0a	kind: definition	r
+memo:1:2	L1/L3	A reader MUST accept empty	-	planned	E0a	kind: must; a reader test	r
+memo:2:1	L6/L8	A line ends with a line feed.	-	planned	E0a	kind: grammar	r
+memo:2:2	L6/L8	The names are	-	not-applicable	-	introduces the listing below it	-

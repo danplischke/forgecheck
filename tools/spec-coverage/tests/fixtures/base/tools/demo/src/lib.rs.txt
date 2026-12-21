@@ -1,0 +1,26 @@
+//! Demo crate.
+
+// spec: guide:kinds:7
+// Guide, "Kinds": at most 2 missing glyphs.
+#[test]
+fn glyph_limit_holds() {}
+
+// spec: none - the demo's own behaviour
+#[test]
+fn demo_works() {}
+
+// spec: paper:1:1 paper:2:2
+// Paper, p. 0 (PDF page 1) and p. 1 (PDF page 2).
+#[test]
+fn rounding_is_even() {}
+
+#[test]
+fn hostile_input_is_refused() {
+    // spec: guide:limits:1
+}
+
+// spec: memo:1:1..2
+#[test]
+fn memo_cases() {
+    let _ = include_str!("../tests/data/cases.tsv");
+}

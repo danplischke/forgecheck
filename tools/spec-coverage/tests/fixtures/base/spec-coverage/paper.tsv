@@ -1,0 +1,5 @@
+id	loc	quote	versions	status	phase	note	rw
+paper:1:1	p1	Values are rounded to the nearest even digit.	-	planned	E0a		r
+paper:1:2	p1	nearest-even	-	planned	E0a	one token of 12 characters	r
+paper:2:1	p2	Figure 1: modes up down even	-	planned	E0a	item: up	r
+paper:2:2	p2	Values are never rounded twice.	-	planned	E0a		r

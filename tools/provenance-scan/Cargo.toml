@@ -1,0 +1,23 @@
+[package]
+name = "provenance-scan"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+# One integration-test program, tests/main.rs (phase plan E0, 6.14).
+autotests = false
+
+# No doc tests: this library has no example in its documentation, and the
+# empty doc-test step cost about 1.1 s of every `cargo test` of the crate
+# (phase plan E0, 6.14, "Doc tests"; tools/xtask/tests/repository.rs holds
+# it to having none).
+[lib]
+doctest = false
+
+# The tripwire behind rule 5 (CLAUDE.md, "Code provenance"; phase plan E0,
+# 2.8 and 6.11). A tool: nothing that ships may depend on it.
+[dependencies]
+testkit = { path = "../testkit" }
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+1.  Introduction
+
+   A memo is a sequence of lines.  A reader MUST accept empty
+   lines.
+
+2.  Grammar
+
+   A line ends with a line feed.  The names are
+
+Smith                        Informational                      [Page 1]
+
+RFC 0000                          Memo                      January 2000
+
+   listed below.
+
+      alpha beta gamma

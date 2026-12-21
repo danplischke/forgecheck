@@ -1,0 +1,14 @@
+[tiers]
+fast = [["forgecheck", "spec", "check"], ["cargo", "xtask", "check", "--tier", "fast"]]
+commit = [["forgecheck", "spec", "check"], ["cargo", "xtask", "check", "--tier", "commit"]]
+nightly = [["cargo", "xtask", "check", "--tier", "nightly"]]
+oracle = [["cargo", "xtask", "check", "--tier", "oracle"]]
+audit = [["forgecheck", "lint"]]
+
+[lint.unsafe]
+mode = "strict"
+allow = ["crates/simd", "crates/platform", "crates/ffi", "tools/testrt"]
+
+[lint.os]
+mode = "strict"
+exempt = ["crates/platform", "crates/simd", "crates/ffi"]

@@ -1,0 +1,22 @@
+name: Forgecheck
+description: Run a configured quality tier on a trusted Rust workspace
+inputs:
+  tier:
+    description: Tier defined in forgecheck.toml
+    default: fast
+  root:
+    description: Workspace directory
+    default: .
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CHECK_ROOT: ${{ inputs.root }}
+        CHECK_TIER: ${{ inputs.tier }}
+      run: |
+        set -eu
+        cd "$GITHUB_ACTION_PATH"
+        cargo build --release --locked --offline --target-dir "$RUNNER_TEMP/forgecheck" -p forgecheck
+        cd "$GITHUB_WORKSPACE"
+        "$RUNNER_TEMP/forgecheck/release/forgecheck" --root "$CHECK_ROOT" check --tier "$CHECK_TIER"

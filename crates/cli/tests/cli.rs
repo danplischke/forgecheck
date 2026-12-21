@@ -1,0 +1,131 @@
+//! Exercise the installed interface from a separate workspace.
+#![cfg(test)]
+use std::{fs, path::Path, process::Command};
+
+fn check(root: &Path, args: &[&str]) -> i32 {
+    Command::new(env!("CARGO_BIN_EXE_forgecheck"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap()
+        .status
+        .code()
+        .unwrap()
+}
+
+#[test]
+fn tiers_propagate_findings_and_reject_missing_steps() {
+    let root = std::env::temp_dir().join(format!("forgecheck-tier-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join("spec-coverage")).unwrap();
+    fs::write(
+        root.join("forgecheck.toml"),
+        r#"[tiers]
+fast = [["forgecheck","--version"]]
+bad = [["forgecheck","spec","check"]]
+empty = []
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("spec-coverage/documents.tsv"), "invalid row\n").unwrap();
+    assert_eq!(check(&root, &["check", "--tier", "fast"]), 0);
+    assert_eq!(check(&root, &["check", "--tier", "bad"]), 1);
+    assert_eq!(check(&root, &["check", "--tier", "empty"]), 2);
+    assert_eq!(check(&root, &["check", "--tier", "missing"]), 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rust_policies_use_the_configured_crate_and_ignore_literals() {
+    let root = std::env::temp_dir().join(format!("forgecheck-policy-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::create_dir_all(root.join("crates/codec/src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/codec\"]",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/codec/Cargo.toml"),
+        "[package]\nname = \"codec\"\nversion = \"0.1.0\"",
+    )
+    .unwrap();
+    let config = root.join("forgecheck.toml");
+    let file = root.join("crates/codec/src/lib.rs");
+    let rules = r#"[lint.unsafe]
+mode = "source"
+allow = ["crates/codec"]
+[lint.os]
+mode = "modules"
+only = ["crates/codec"]
+deny = ["fs"]
+"#;
+    fs::write(&config, rules).unwrap();
+    fs::write(
+        &file,
+        "// std::fs::read\nconst X:&str=\"unsafe std::fs\";\n",
+    )
+    .unwrap();
+    assert_eq!(check(&root, &["lint"]), 0);
+    for source in [
+        "use std::{fs as disk, io};",
+        "use std::r#fs::*;",
+        "fn f(){std /* gap */ ::fs::read(\"x\");}",
+        "use std as platform;",
+    ] {
+        fs::write(&file, source).unwrap();
+        assert_eq!(check(&root, &["lint", "os"]), 1, "{source}");
+    }
+    fs::write(&file, "unsafe fn f() {}").unwrap();
+    assert_eq!(check(&root, &["lint", "unsafe"]), 1);
+    fs::write(
+        &file,
+        "// SAFETY: caller provides a valid pointer.\nunsafe fn f() {}",
+    )
+    .unwrap();
+    assert_eq!(check(&root, &["lint"]), 0);
+    fs::write(
+        &config,
+        rules.replace("allow =", "cite_tests = true\nallow ="),
+    )
+    .unwrap();
+    assert_eq!(check(&root, &["lint", "unsafe"]), 1);
+    fs::write(&config, rules.replace("allow =", "typo =")).unwrap();
+    assert_eq!(check(&root, &["lint"]), 2);
+    fs::write(
+        &config,
+        rules.replace("only = [\"crates/codec\"]", "only = [\"missing\"]"),
+    )
+    .unwrap();
+    assert_eq!(check(&root, &["lint", "os"]), 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn operations_check_distinguishes_function_types_from_unsafe_blocks() {
+    let root = std::env::temp_dir().join(format!("forgecheck-operations-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname=\"core-test\"\nversion=\"0.1.0\"",
+    )
+    .unwrap();
+    fs::write(
+        root.join("forgecheck.toml"),
+        "[lint.unsafe]\nmode=\"operations\"",
+    )
+    .unwrap();
+    let file = root.join("src/lib.rs");
+    fs::write(&file, "type F = unsafe fn();").unwrap();
+    assert_eq!(check(&root, &["lint"]), 0);
+    for source in [
+        "fn f(){ unsafe /* comment */ {} }",
+        "unsafe impl Send for S {}",
+    ] {
+        fs::write(&file, source).unwrap();
+        assert_eq!(check(&root, &["lint"]), 1);
+    }
+    fs::remove_dir_all(root).unwrap();
+}

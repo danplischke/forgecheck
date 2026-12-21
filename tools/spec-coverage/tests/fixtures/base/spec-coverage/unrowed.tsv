@@ -1,0 +1,4 @@
+document	first	last	class	reason
+guide	L40	L40	link	a pointer to the ledger
+memo	L14	L14	continuation	the end of the sentence memo:2:2 quotes
+memo	L16	L16	listing	the names, whose defining sentence is a row

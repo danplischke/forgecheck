@@ -1,0 +1,16 @@
+[package]
+name = "forgecheck"
+version = "0.2.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+spec-coverage = { path = "../../tools/spec-coverage" }
+section-spec = { path = "../section-spec" }
+provenance-scan = { path = "../../tools/provenance-scan" }
+xtask = { path = "../../tools/xtask" }
+testkit = { path = "../../tools/testkit" }
+
+[lints]
+workspace = true

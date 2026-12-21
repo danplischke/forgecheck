@@ -1,0 +1,14 @@
+id	loc	quote	versions	status	phase	note	rw
+guide:intro:1	L1/L3	The gate runs every check before a commit lands.	-	planned	E0a	the gate's own test	r
+guide:kinds:1	L5/L7	A change needs the kinds that apply:	-	planned	E0a	item: unit	r
+guide:kinds:2	L5/L7	A change needs the kinds that apply:	-	planned	E0a	item: fuzz; the second item	r
+guide:kinds:3	L5/L10	- fuzz targets for every parser	-	planned	E0a	item: parser	r
+guide:kinds:4	L5/L12	Other notes follow here.	-	not-applicable	-	a remark that states no behaviour	-
+guide:kinds:5	L5/L14	- benchmark results stay in the ledger	-	planned	E0a	item: `ledger`	r
+guide:kinds:6	L5/L18	| pixel | at most 64 differing |	-	planned	E0a	item: pixel	r
+guide:kinds:7	L5/L19	| glyph | at most 2 missing |	-	tested	-	carried by glyph_limit_holds	r
+guide:demo:1	L24/L26	takes one argument	-	planned	E0a	item: fn:Demo	r
+guide:limits:1	L30/L32	Hostile input never panics.	-	deviation	E0a	test: hostile_input_is_refused; decision 1 of 2026-12-01	r
+guide:limits:2	L30/L32	Parsers return typed errors.	-	planned	E0a		r
+guide:limits:3	L30/L33	The depth limit is 128 levels.	-	planned	E0a		r
+guide:limits:4	L30/L37	cargo test --workspace	-	planned	E0a		r

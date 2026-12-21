@@ -1,0 +1,74 @@
+{
+  "type": "object",
+  "required": [
+    "mode", "crate", "tests", "head", "base", "clean_tree", "tool", "jobs", "seconds",
+    "result", "generated", "unviable", "searched", "site", "killed", "survived",
+    "unreached", "cfg", "timed_out", "undecided", "rerun", "survived_without_reason",
+    "reasons", "rows", "findings"
+  ],
+  "properties": {
+    "mode": { "type": "string", "enum": ["changed", "full"] },
+    "crate": { "type": "string" },
+    "tests": { "type": "string", "enum": ["all", "unit"] },
+    "head": { "type": "string" },
+    "base": { "type": "string" },
+    "clean_tree": { "type": "boolean" },
+    "tool": { "type": "string" },
+    "jobs": { "type": "integer" },
+    "seconds": { "type": "integer" },
+    "result": { "type": "string", "enum": ["pass", "fail"] },
+    "generated": { "type": "integer" },
+    "unviable": { "type": "integer" },
+    "searched": { "type": "integer" },
+    "site": { "type": "integer" },
+    "killed": { "type": "integer" },
+    "survived": { "type": "integer" },
+    "unreached": { "type": "integer" },
+    "cfg": { "type": "integer" },
+    "timed_out": { "type": "integer" },
+    "undecided": { "type": "integer" },
+    "rerun": { "type": "integer" },
+    "survived_without_reason": { "type": "integer" },
+    "reasons": { "type": "integer" },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "crate", "genre", "generated", "unviable", "searched", "site", "killed",
+          "survived", "unreached", "cfg", "timed_out", "undecided", "rerun"
+        ],
+        "properties": {
+          "crate": { "type": "string" },
+          "genre": { "type": "string" },
+          "generated": { "type": "integer" },
+          "unviable": { "type": "integer" },
+          "searched": { "type": "integer" },
+          "site": { "type": "integer" },
+          "killed": { "type": "integer" },
+          "survived": { "type": "integer" },
+          "unreached": { "type": "integer" },
+          "cfg": { "type": "integer" },
+          "timed_out": { "type": "integer" },
+          "undecided": { "type": "integer" },
+          "rerun": { "type": "integer" }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "location", "text"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["MU001", "MU002", "MU003", "MU004", "MU005", "MU006", "MU007", "MU008", "MU009", "MU010"]
+          },
+          "location": { "type": "string" },
+          "text": { "type": "string" }
+        }
+      }
+    }
+  }
+}

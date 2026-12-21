@@ -1,0 +1,4 @@
+name	kind	text	sha256	source	readme	claims	options
+guide	lines	docs/guide.md	-	-	-	L1-L15,L18-L40	-
+paper	paged	specs-text/paper.md	0d9764964268460fee5aa88d1efb77b439e9bab6e9d4741d705c6f79b263dd25	text/paper.pdf	paper.pdf	-	printed: -1; partly: p1-p2
+memo	lines	specs/text/memo.txt	13f67f8d2b02128b101d1dce935c83b6fcb0283c6a9cfb428386bd43488f3011	text/memo.txt	memo.txt	L1-L16	kinds: grammar,must,definition; headings: rfc

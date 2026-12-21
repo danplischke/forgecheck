@@ -1,0 +1,13 @@
+id	loc	quote	versions	status	phase	note	rw
+ISO32000-1:7.3.4.2:1	p23	may appear in a string except unbalanced parentheses	1.7	planned	E1	single-column prose	r
+ISO32000-1:7.3.4.2:2	p23	\b BACKSPACE (08h) (BS)	1.7	planned	E1	table cell: a line of Table 3	r
+ISO32000-1:7.3.4.2:3	p15	Balanced pairs of parentheses within a string require no special treatment.	1.7	planned	E1	rejected: 15 is the printed page, the text stands on physical page 23	r
+ISO32000-1:7.3.4.2:4	p23	BACKSPACE (08h) (BS) FORM FEED (FF)	1.7	planned	E1	rejected: the cell `\f` stands between the two table lines	r
+ISO32000-1:7.3.4.2:5	p23	appear in a string except unbalanced parenthese	1.7	planned	E1	rejected: ends inside a word	r
+ISO32000-1:7.3.4.2:6	p23	All rights reserved 15 PDF 32000-1:2008	1.7	planned	E1	rejected: runs across the page marker into page 24	r
+ISO32000-1:7.5.1:1	p47	Figure 2 – Initial structure of a PDF file	1.7	planned	E1	page with a figure: its caption	r
+ISO32000-1:7.5.1:2	p47	Header Body Cross-reference table Trailer	1.7	planned	E1	page with a figure: the labels in the figure, over a line break	r
+ISO32000-1:7.5.1:3	p46	Figure 2 – Initial structure of a PDF file	1.7	planned	E1	rejected: the figure stands on page 47	r
+ISO32000-1:7.5.1:4	p47	Header Body Trailer Cross-reference table	1.7	planned	E1	rejected: the labels in another order than extracted	r
+ISO32000-1:D.5:1	p676	Epsilon 105 ( arrowdblright 336	1.7	planned	E1	two-column page: a line as extracted, across both columns	r
+ISO32000-1:D.5:2	p676	Delta 104 (cid:6) Epsilon 105	1.7	planned	E1	rejected: read down the left column, which the extracted text interleaves with the right one	r
