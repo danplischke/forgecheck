@@ -39,7 +39,7 @@ pub fn execute<'a>(
     let binaries = if ambiguous.is_empty() {
         vec![]
     } else {
-        runner::build(root, coverage, unique.iter().copied())?
+        runner::Harness::new(root, coverage)?.build(unique.iter().copied())?
     };
     let mut observations = Observations::new();
     for link in unique {

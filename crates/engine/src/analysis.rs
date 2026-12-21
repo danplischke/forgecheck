@@ -283,7 +283,8 @@ fn campaign(registry: &Registry, jobs: &mut [(Job<'_>, Score)]) -> Result<()> {
         .flat_map(|(job, _)| rust_links(job.links))
         .cloned()
         .collect();
-    let baseline = runner::build(&root, false, links.iter())?;
+    let mut harness = runner::Harness::new(&root, false)?;
+    let baseline = harness.build(links.iter())?;
     for link in &links {
         let (bin, name) =
             runner::resolve(&root, &baseline, link).ok_or("missing test in mutation copy")?;
@@ -336,7 +337,7 @@ fn campaign(registry: &Registry, jobs: &mut [(Job<'_>, Score)]) -> Result<()> {
             let mut changed = text.clone();
             changed.replace_range(span.start..span.end, &replacement);
             fs::write(&dest, changed).map_err(|e| e.to_string())?;
-            let result = runner::build(&root, false, links.iter());
+            let result = harness.build(links.iter());
             let mut outcomes = BTreeMap::new();
             for id in by_line.get(&line).ok_or("unowned mutation")? {
                 let (job, score) = jobs.get_mut(*id).ok_or("invalid mutation owner")?;

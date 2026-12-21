@@ -130,7 +130,7 @@ With coverage enabled, every linked Rust test must reach implementation code. Wi
 
 ## Optional evidence
 
-Execution alone is the default. Add only the checks you need to `forgecheck.toml`. Unknown sections are errors, and so is a `verifier` without an `independent` setting.
+Rust tests get the environment `cargo test` would give them, including `[env]` settings, but a configured target `runner` is not used. Execution alone is the default. Add only the checks you need to `forgecheck.toml`. Unknown sections are errors, and so is a `verifier` without an `independent` setting.
 
 ```toml
 [verification]
@@ -146,7 +146,7 @@ targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
 prevent_regression = true
 ```
 
-- Coverage requires llvm-cov and llvm-profdata matching rustc. Set `LLVM_BIN` to the tools directory. Forgecheck collects LLVM line hits for linked Rust tests, excluding recognized test bodies. Hits indicate reachability and can include unrelated helpers.
+- Coverage requires llvm-cov and llvm-profdata matching rustc. Set `LLVM_BIN` to the tools directory. Forgecheck collects LLVM line hits for linked Rust tests, excluding recognized test bodies. Hits indicate reachability and can include unrelated helpers. Instrumented builds use `target/forgecheck-coverage` and keep the compiler flags from Cargo's configuration. A `rustc-wrapper` set in a configuration file is bypassed for those builds, while one in `RUSTC_WRAPPER` still applies.
 - Mutation implies coverage. In a disposable sibling copy, Forgecheck changes one operator at a time on covered Rust implementation lines and reruns the linked tests. This needs permission to create the sibling directory and space for a second build. Use a disposable checkout for projects with sensitive local data or external side effects.
 - The verifier receives the requirement ID as its last argument. Exit 0 records a pass, 77 records incomplete evidence and other exits record failure. The project is responsible for the verifier's independence.
 - Run verification natively on each listed target. Each run writes records to `target/forgecheck/<host>/`. Assemble those directories from trusted runs in the same checkout before reporting. A missing target leaves verification incomplete. For Python-only projects the host key is architecture-OS. Records are local files and have no signatures.
