@@ -934,7 +934,9 @@ pub fn plain(a: u32) -> bool {{
     let report = p.run(&["verify"], 1);
     assert!(report.contains("DEEP  incomplete"), "{report}");
     assert!(
-        report.contains("not mutated src/lib.rs:2 deep:"),
+        report
+            .replace('\\', "/")
+            .contains("not mutated src/lib.rs:2 deep:"),
         "{report}"
     );
     assert!(report.contains("PLAIN  verified"), "{report}");
@@ -1100,7 +1102,7 @@ fn a_reviewed_mutant_is_accepted_until_its_function_changes() {
         "{base}[[verification.accept]]\nid='{id}'\nreason='both branches return 5 at the boundary'\n"
     );
     p.write("forgecheck.toml", &accept);
-    let report = p.run(&["verify"], 0);
+    let report = p.run(&["verify"], 0).replace('\\', "/");
     assert!(
         report.contains("accepted survived src/lib.rs:1:")
             && report.contains("both branches return 5 at the boundary")
