@@ -94,12 +94,20 @@ prevent_regression = true
 ```
 
 - Coverage requires llvm-cov and llvm-profdata matching rustc. Set `LLVM_BIN` to the tools directory. Forgecheck collects LLVM line hits for linked Rust tests, excluding recognized test bodies. Hits indicate reachability and can include unrelated helpers.
-- Mutation implies coverage. In a disposable sibling copy, Forgecheck changes one observed Rust comparison at a time and reruns the linked tests against it. Detected and surviving changes appear in the report. No viable sites or unbuildable changes leave evidence incomplete. This mode needs permission to create the sibling directory and enough space for a second build. Use a disposable checkout for projects with sensitive local data or external side effects.
+- Mutation implies coverage. In a disposable sibling copy, Forgecheck changes one operator at a time on covered Rust implementation lines and reruns the linked tests. This needs permission to create the sibling directory and space for a second build. Use a disposable checkout for projects with sensitive local data or external side effects.
 - The verifier receives the requirement ID as its last argument. Exit 0 records a pass, 77 records incomplete evidence and other exits record failure. The project is responsible for the verifier's independence.
 - Run verification natively on each listed target. Each run writes records to `target/forgecheck/<host>/`. Assemble those directories from trusted runs in the same checkout before reporting. A missing target leaves verification incomplete. For Python-only projects the host key is architecture-OS. Records are local files and have no signatures.
 - The regression policy remembers verified IDs in `target/forgecheck/previously-verified`. Preserve this directory between CI runs. A report fails when an established result is lost. Removing an established requirement requires an explicit baseline update.
 
 A workspace fingerprint invalidates results conservatively when project files change. The native registry tracks each ID and description individually, so editing only a source locator preserves execution results. Build output, Git metadata, common virtual environments and caches are excluded. External dependencies outside the checkout, runner configuration outside the repository and remote services can change independently. Rerun verification after environmental changes.
+
+### Reading mutation results
+
+Each supported site gets one replacement. Comparisons move the equality boundary or invert equality. Logical operators swap `&&` and `||`, and unary `!` is removed. Arithmetic, bitwise and shift operators also change, for example `+` to `-`, `&` to `|` and `<<` to `>>`. Forgecheck parses expressions and preserves operand grouping. It skips macro arguments, types and patterns.
+
+A result such as `survived src/lib.rs:8:14 + -> -` means the linked tests passed with subtraction at line 8, column 14. Check whether a different input would distinguish the two operations. Equivalent changes can survive, and coverage is measured per line, so a short-circuited expression can appear on a covered line.
+
+Any survivor fails verification. Only conclusive runs enter the detected fraction. An unbuildable change, timeout or abnormal exit leaves evidence incomplete unless another change survived. Having no supported sites also leaves evidence incomplete.
 
 ## Quality gates
 
@@ -128,7 +136,7 @@ only = ["crates/codec"]
 deny = ["fs", "process"]
 ```
 
-The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root` and `tier`. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.4.0` or pin a commit. The runner needs read access to this private repository.
+The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root` and `tier`. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.5.0` or pin a commit. The runner needs read access to this private repository.
 
 ## Rust policy
 

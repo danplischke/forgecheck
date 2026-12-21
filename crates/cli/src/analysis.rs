@@ -1,4 +1,4 @@
-//! Map each execution to LLVM line hits and test comparison mutations in an isolated copy.
+//! Map each execution to LLVM line hits and test operator mutations in an isolated copy.
 use crate::{
     registry::{Link, Registry, Result},
     runner::{self, Binary, output},
@@ -11,6 +11,7 @@ use std::{
     process::Command,
 };
 use testkit::rustlex;
+use xtask::mutants::{expr, schema};
 
 pub type Hits = BTreeSet<(PathBuf, usize)>;
 
@@ -72,44 +73,82 @@ impl Drop for Sandbox {
     }
 }
 
-fn sites(text: &str, lines: &BTreeSet<usize>) -> Result<Vec<(rustlex::Span, usize, &'static str)>> {
+struct Mutation {
+    span: rustlex::Span,
+    replacement: String,
+    description: String,
+}
+
+fn sites(text: &str, lines: &BTreeSet<usize>) -> Result<Vec<Mutation>> {
     let items = rustlex::items(text).map_err(|e| format!("{e:?}"))?;
+    let tokens = schema::code(text);
+    let starts: Vec<_> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let line = |byte| starts.partition_point(|&start| start <= byte);
     let mut changes = vec![];
-    for token in rustlex::tokens(text) {
-        let replacement = match token.span.text(text) {
-            Some(">") => ">=",
-            Some("<") => "<=",
-            Some(">=") => ">",
-            Some("<=") => "<",
-            Some("==") => "!=",
-            Some("!=") => "==",
-            _ => continue,
-        };
-        let within = items
-            .functions
-            .iter()
-            .filter(|f| {
-                f.body
-                    .is_some_and(|b| b.start <= token.span.start && token.span.end <= b.end)
-            })
-            .min_by_key(|f| f.span.end - f.span.start);
-        let Some(f) = within else { continue };
+    for f in items.functions {
+        let Some(body) = f.body else { continue };
         if f.test
             || f.cfg_test
             || f.attributes.iter().any(|a| {
                 a.text(text)
                     .is_some_and(|s| s.contains("verifies") || s.contains("::test"))
             })
+            || lines
+                .range(line(body.start)..=line(body.end))
+                .next()
+                .is_none()
         {
             continue;
         }
-        let n = text
-            .get(..token.span.start)
-            .ok_or("bad span")?
-            .lines()
-            .count();
-        if lines.contains(&n) {
-            changes.push((token.span, n, replacement));
+        let open = tokens
+            .binary_search_by_key(&body.start, |t| t.span.start)
+            .map_err(|_| "missing function body")?;
+        let parsed = expr::body(text, &tokens, open)
+            .map_err(|e| format!("{}:{}: {}", f.name, line(e.at), e.message))?;
+        for site in parsed.sites {
+            let (op, to, operands) = match site.kind {
+                expr::Kind::Binary { op, lhs, rhs } => {
+                    let from = op.text(text).ok_or("bad operator span")?;
+                    // One build per operator, retaining the original boundary choices.
+                    let Some(&to) = schema::replacements(from).first() else {
+                        continue;
+                    };
+                    (op, to, Some((lhs, rhs)))
+                }
+                expr::Kind::Unary { op, .. } if op.text(text) == Some("!") => (op, "", None),
+                _ => continue,
+            };
+            let n = line(op.start);
+            if !lines.contains(&n) {
+                continue;
+            }
+            let from = op.text(text).ok_or("bad operator span")?;
+            // A raw substitution such as a && b -> a || b inside a longer
+            // expression could also change which operands belong together.
+            let (span, replacement) = if let Some((lhs, rhs)) = operands
+                && expr::precedence(from) != expr::precedence(to)
+            {
+                let left = lhs.text(text).ok_or("bad left operand")?;
+                let right = rhs.text(text).ok_or("bad right operand")?;
+                (site.span, format!("(({left}) {to} ({right}))"))
+            } else {
+                (op, if to.is_empty() { " " } else { to }.to_owned())
+            };
+            let start = starts.get(n - 1).ok_or("missing line start")?;
+            let column = text
+                .get(*start..op.start)
+                .ok_or("bad column")?
+                .chars()
+                .count()
+                + 1;
+            let target = if to.is_empty() { "removed" } else { to };
+            changes.push(Mutation {
+                span,
+                replacement,
+                description: format!("{n}:{column} {from} -> {target}"),
+            });
         }
     }
     Ok(changes)
@@ -158,6 +197,7 @@ pub fn mutations(
     let mut total = 0;
     let mut killed = 0;
     let mut invalid = 0;
+    let mut inconclusive = 0;
     let files: BTreeSet<_> = hits.iter().map(|(f, _)| f).collect();
     for file in files {
         if !registry.files.contains(file)
@@ -171,45 +211,141 @@ pub fn mutations(
             .filter_map(|(f, n)| (f == file).then_some(*n))
             .collect();
         let dest = root.join(file);
-        for (span, line, to) in sites(&text, &lines)? {
+        for Mutation {
+            span,
+            replacement,
+            description,
+        } in sites(&text, &lines).map_err(|e| format!("{}: {e}", file.display()))?
+        {
             let mut changed = text.clone();
-            changed.replace_range(span.start..span.end, to);
+            changed.replace_range(span.start..span.end, &replacement);
             fs::write(&dest, changed).map_err(|e| e.to_string())?;
             let result = runner::build(&root, false, links.iter());
             if let Ok(bins) = result {
-                total += 1;
-                let mut detected = false;
+                let mut outcome = Status::Verified;
                 for link in &linked {
                     let (bin, name) = runner::resolve(&root, &bins, link)
                         .ok_or("test missing from mutated build")?;
-                    if runner::execute(bin, name, None, true)? == Status::Failed {
-                        detected = true;
+                    outcome = outcome.max(runner::execute(bin, name, None, true)?);
+                    if outcome == Status::Failed {
                         break;
                     }
                 }
-                if detected {
-                    killed += 1;
-                } else {
-                    details.push(format!(
-                        "survived {}:{line} {} -> {to}",
-                        file.display(),
-                        span.text(&text).unwrap_or_default()
-                    ));
-                }
+                let verdict = match outcome {
+                    Status::Failed => {
+                        killed += 1;
+                        total += 1;
+                        "detected"
+                    }
+                    Status::Verified => {
+                        total += 1;
+                        "survived"
+                    }
+                    Status::Incomplete => {
+                        inconclusive += 1;
+                        "inconclusive"
+                    }
+                };
+                details.push(format!("{verdict} {}:{description}", file.display()));
             } else {
                 invalid += 1;
+                details.push(format!("unbuildable {}:{description}", file.display()));
             }
             fs::write(&dest, &text).map_err(|e| e.to_string())?;
         }
     }
     details.push(format!(
-        "mutations {killed}/{total} detected, {invalid} unbuildable"
+        "mutations {killed}/{total} detected, {invalid} unbuildable, {inconclusive} inconclusive"
     ));
-    Ok(if total == 0 || (total == killed && invalid > 0) {
-        Status::Incomplete
-    } else if total == killed {
-        Status::Verified
-    } else {
-        Status::Failed
-    })
+    Ok(
+        if total == 0 || (total == killed && (invalid > 0 || inconclusive > 0)) {
+            Status::Incomplete
+        } else if total == killed {
+            Status::Verified
+        } else {
+            Status::Failed
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_mutate_covered_operators_in_expressions() -> Result<()> {
+        let text = r#"fn sample(a: &i32, b: i32) {
+    let _: Vec<i32> = Vec::<i32>::new();
+    let _ = |x: i32| -x;
+    assert!(*a > b && true);
+    let _ = "1 + 2"; // a || b
+    let _ = *a - b;
+    let _ = a == &b;
+}
+#[test] fn other() { let _ = 1 + 2; }"#;
+        let found = sites(text, &(1..=9).filter(|n| *n != 7).collect())?;
+        assert_eq!(found.len(), 1);
+        assert!(found.iter().any(|m| m.description == "6:16 - -> +"));
+        Ok(())
+    }
+
+    #[test]
+    fn one_replacement_per_covered_operator() -> Result<()> {
+        for (op, to) in [
+            ("<", "<="),
+            ("<=", "<"),
+            (">", ">="),
+            (">=", ">"),
+            ("==", "!="),
+            ("!=", "=="),
+            ("&&", "||"),
+            ("||", "&&"),
+            ("+", "-"),
+            ("-", "+"),
+            ("*", "+"),
+            ("/", "*"),
+            ("%", "/"),
+            ("&", "|"),
+            ("|", "&"),
+            ("^", "&"),
+            ("<<", ">>"),
+            (">>", "<<"),
+        ] {
+            let text = format!("fn f() {{ a\n{op} b }}");
+            assert!(sites(&text, &BTreeSet::from([1]))?.is_empty());
+            let found = sites(&text, &BTreeSet::from([2]))?;
+            assert_eq!(found.len(), 1, "{op}");
+            assert!(
+                found
+                    .iter()
+                    .any(|m| m.description == format!("2:1 {op} -> {to}")),
+                "{op}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_preserves_operand_grouping() -> Result<()> {
+        let text = "fn sample(a:bool,b:bool,c:bool)->bool { a && b && c }";
+        let found = sites(text, &BTreeSet::from([1]))?;
+        let results: Vec<_> = found
+            .iter()
+            .map(|m| {
+                let mut s = text.to_string();
+                s.replace_range(m.span.start..m.span.end, &m.replacement);
+                s
+            })
+            .collect();
+        assert_eq!(results.len(), 2);
+        assert!(
+            results.iter().any(|s| s.ends_with("{ ((a) || (b)) && c }")),
+            "{results:?}"
+        );
+        assert!(
+            results.iter().any(|s| s.ends_with("{ ((a && b) || (c)) }")),
+            "{results:?}"
+        );
+        Ok(())
+    }
 }

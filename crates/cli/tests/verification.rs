@@ -250,3 +250,69 @@ fn a_second_test_cannot_supply_another_tests_missing_coverage() {
         "{report}"
     );
 }
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn operator_evidence_distinguishes_strong_and_weak_tests() {
+    let p = Project::new("operators");
+    p.rust();
+    p.write("forgecheck.toml", "[verification]\nmutation=true\n");
+    let source = r#"pub fn compute(a:i32, b:i32, active:bool, blocked:bool) -> (i32,i32,i32,bool) {
+    (a + b, a & b, a << b, active && !blocked)
+}
+#[cfg(test)]
+mod tests {
+    #[forgecheck::verifies("R1")]
+    #[test]
+    fn values(){assert_eq!(super::compute(6,2,true,true),(8,2,24,false));}
+}"#;
+    p.write("src/lib.rs", source);
+    let result = p.run(&["verify", "R1"], 0);
+    assert!(result.contains("5/5 detected"), "{result}");
+    for op in ["+ -> -", "& -> |", "<< -> >>", "&& -> ||", "! -> removed"] {
+        assert!(result.contains(op), "{result}");
+    }
+    let weak = source
+        .replace("6,2,true,true", "6,0,true,false")
+        .replace("8,2,24,false", "6,0,6,true");
+    p.write("src/lib.rs", &weak);
+    let result = p.run(&["verify", "R1"], 1);
+    assert!(result.contains("2/5 detected"), "{result}");
+    assert_eq!(result.matches("survived src/lib.rs:").count(), 3);
+    assert_eq!(fs::read_to_string(p.0.join("src/lib.rs")).unwrap(), weak);
+}
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn invalid_and_aborted_mutants_are_incomplete() {
+    let p = Project::new("inconclusive");
+    p.rust();
+    p.write("forgecheck.toml", "[verification]\nmutation=true\n");
+    let source = r#"pub fn compute(a:String,b:&str) -> String { a + b }
+#[cfg(test)]
+mod tests {
+    #[forgecheck::verifies("R1")]
+    #[test]
+    fn values(){assert_eq!(super::compute("a".into(),"b"),"ab");}
+}"#;
+    p.write("src/lib.rs", source);
+    let result = p.run(&["verify", "R1"], 1);
+    assert!(
+        result.contains("R1  incomplete") && result.contains("1 unbuildable"),
+        "{result}"
+    );
+    p.write(
+        "src/lib.rs",
+        &RUST.replace(
+            "assert!(super::valid(2,2));",
+            "if !super::valid(2,2) {std::process::exit(7)}",
+        ),
+    );
+    let result = p.run(&["verify", "R1"], 1);
+    assert!(
+        result.contains("R1  incomplete")
+            && result.contains("1 inconclusive")
+            && !result.contains("survived"),
+        "{result}"
+    );
+}

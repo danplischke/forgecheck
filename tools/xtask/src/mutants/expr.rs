@@ -1357,7 +1357,7 @@ impl<'t> Parser<'t> {
 
 /// The precedence of a binary operator, from 1 (assignment) to 12 (`as`),
 /// after Rust Reference, `[expr.precedence]`.
-fn precedence(word: &str) -> Option<u8> {
+pub fn precedence(word: &str) -> Option<u8> {
     Some(match word {
         "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => 1,
         // mutant-equivalent: (2 → 1, 2 → 3) operators are read at a least

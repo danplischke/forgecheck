@@ -1052,7 +1052,7 @@ pub fn defaults(text: &str) -> Vec<String> {
 
 /// The tokens of `text` that the parser of expressions reads: no trivia
 /// and no doc comments.
-pub(super) fn code(text: &str) -> Vec<Token> {
+pub fn code(text: &str) -> Vec<Token> {
     rustlex::tokens(text)
         .into_iter()
         .filter(|token| {
@@ -2084,7 +2084,7 @@ impl Edit {
 
 /// The replacements of a binary operator (plan 6.10, "Replacements of
 /// `binary` and `assign`").
-fn replacements(op: &str) -> &'static [&'static str] {
+pub fn replacements(op: &str) -> &'static [&'static str] {
     match op {
         "==" => &["!="],
         "!=" => &["=="],
