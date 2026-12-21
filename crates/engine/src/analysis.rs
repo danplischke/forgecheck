@@ -241,15 +241,19 @@ fn campaign(registry: &Registry, jobs: &mut [(Job<'_>, Score)]) -> Result<()> {
         .parent()
         .ok_or("cannot isolate a filesystem root")?;
     let path = parent.join(format!(".forgecheck-mutations-{}", std::process::id()));
-    let mut builder = fs::DirBuilder::new();
+    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
         builder.mode(0o700);
-    }
+        builder
+    };
     builder.create(&path).map_err(|e| e.to_string())?;
     let sandbox = Sandbox(path);
-    let root = sandbox.0.canonicalize().map_err(|e| e.to_string())?;
+    // Already absolute. Canonicalization would introduce a verbatim
+    // Windows prefix that does not match Cargo's reported source paths.
+    let root = sandbox.0.clone();
     for file in &registry.files {
         let dest = root.join(file);
         if let Some(parent) = dest.parent() {

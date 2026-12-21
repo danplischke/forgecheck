@@ -123,6 +123,9 @@ pub fn run(action: Request<'_>) -> Result<Report> {
     };
     let selective = action == Request::VerifyImpacted;
     let verify = selective || matches!(action, Request::Verify(_));
+    let root = env::current_dir().map_err(|e| e.to_string())?;
+    let dir = root.join("target/forgecheck");
+    let lock = crate::store::lock(&dir, verify)?;
     if verify && Path::new("Cargo.toml").is_file() && !Path::new("Cargo.lock").exists() {
         runner::output(Command::new("cargo").arg("generate-lockfile"))?;
     }
@@ -133,8 +136,6 @@ pub fn run(action: Request<'_>) -> Result<Report> {
     {
         return Err(format!("unknown requirement {id}"));
     }
-    let root = env::current_dir().map_err(|e| e.to_string())?;
-    let dir = root.join("target/forgecheck");
     // A once-verified obligation cannot silently disappear from the registry.
     let baseline_dir = dir.join("previously-verified");
     if policy.ratchet && baseline_dir.is_dir() {
@@ -206,7 +207,6 @@ pub fn run(action: Request<'_>) -> Result<Report> {
         selected_rows.push((id, row));
     }
     if verify {
-        runner::ensure_dir(&dir)?;
         if Path::new("requirements.toml").is_file() {
             publish(&dir.join("native-registry"), "requirements.toml")?;
         }
@@ -246,13 +246,7 @@ pub fn run(action: Request<'_>) -> Result<Report> {
             analysis::mutations(&registry, jobs)?;
         }
         let after = Registry::load()?;
-        if after.fingerprint != registry.fingerprint
-            || selected_rows.iter().any(|(id, row)| {
-                after
-                    .requirements
-                    .get(*id)
-                    .is_none_or(|r| r.description != row.description)
-            })
+        if after.fingerprint != registry.fingerprint || after.requirements != registry.requirements
         {
             return Err("workspace changed during verification, rerun".into());
         }
@@ -335,6 +329,16 @@ pub fn run(action: Request<'_>) -> Result<Report> {
         if action == Request::Next {
             break;
         }
+    }
+    // A read-only request may have started before the first writer created
+    // the lock. Never return an aggregate assembled across that transition.
+    if lock.is_none()
+        && dir
+            .join("workspace.lock")
+            .try_exists()
+            .map_err(|e| e.to_string())?
+    {
+        return Err("workspace changed during report, rerun".into());
     }
     let failed = (verify || (policy.ratchet && action == Request::Report && reports_regressed))
         && overall != Status::Verified;

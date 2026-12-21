@@ -8,9 +8,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./
-      - name: Check coverage drift and surviving mutations
+  compatibility:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check CLI and engine contracts in both builds
+        shell: bash
         run: |
+          set -euo pipefail
           rustup component add llvm-tools-preview
           host=$(rustc -vV | sed -n 's/^host: //p')
           export LLVM_BIN="$(rustc --print sysroot)/lib/rustlib/$host/bin"
-          cargo test --locked --offline -p forgecheck --test verification -- --ignored
+          cargo test --locked --offline -p forgecheck -p forgecheck-engine -- --include-ignored
+          cargo test --locked --offline -p forgecheck --features extended -- --include-ignored

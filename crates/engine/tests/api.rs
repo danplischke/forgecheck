@@ -26,3 +26,51 @@ fn gate_failure_and_missing_input_have_distinct_results() {
     std::env::set_current_dir(old).unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn public_api_shape_and_labels_are_stable() {
+    use forgecheck_engine::{Report, Row};
+    let _: fn(Request<'_>) -> Result<Report, String> = run;
+    let row = Row {
+        id: String::from("R1"),
+        description: String::new(),
+        source: None,
+        details: vec![],
+        status: Status::Verified,
+    };
+    let Report {
+        rows,
+        failed,
+        diagnostics,
+    } = Report {
+        rows: vec![row],
+        failed: false,
+        diagnostics: vec![],
+    };
+    assert_eq!(rows.len(), 1);
+    assert!(!failed && diagnostics.is_empty());
+    for (state, label) in [
+        (Status::Verified, "verified"),
+        (Status::Failed, "failed"),
+        (Status::Incomplete, "incomplete"),
+    ] {
+        assert_eq!(state.label(), label);
+    }
+    for request in [
+        Request::Verify(None),
+        Request::VerifyImpacted,
+        Request::Report,
+        Request::Explain("R1"),
+        Request::Impact,
+        Request::Next,
+    ] {
+        match request {
+            Request::Verify(_)
+            | Request::VerifyImpacted
+            | Request::Report
+            | Request::Explain(_)
+            | Request::Impact
+            | Request::Next => {}
+        }
+    }
+}

@@ -2,6 +2,8 @@
 
 Forgecheck runs specification, dependency and Rust source checks from the root of a project. The CLI builds offline using Rust and the local workspace. Tested on Rust 1.100.1.
 
+See the [0.10 compatibility policy](COMPATIBILITY.md) for the public Rust API, CLI output, exit codes and upgrade behavior.
+
 ## Install
 
 ```sh
@@ -85,7 +87,7 @@ List multiple IDs as separate string literals. The attribute validates IDs and l
 
 The dependency inventory rejects paths outside the checked workspace, including the sibling checkout above. Use the comment syntax in projects that enforce a local-only inventory, or vendor the macro and core crates inside the project.
 
-Python users can add `adapters/python` to their import path and apply `@forgecheck.verifies("REQ-427")` above a test. The CLI embeds this module, discovers decorators with Python's AST and executes synchronous test functions and unittest methods in separate processes. Set `PYTHON` to the desired interpreter. Tests that require pytest fixtures need a separate runner.
+Python users can add `adapters/python` to their import path and apply `@forgecheck.verifies("REQ-427")` above a test. The CLI embeds this module, discovers decorators with Python's AST and executes synchronous test functions and unittest methods in separate processes. Set `PYTHON` to the desired interpreter. The default is `python` on Windows and `python3` elsewhere. Optimized interpreters disable assertions and produce incomplete evidence. Tests that require pytest fixtures need a separate runner.
 
 | Command | Behavior |
 |---|---|
@@ -197,7 +199,7 @@ only = ["crates/codec"]
 deny = ["fs", "process"]
 ```
 
-The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root`, `tier` and `extended`. Set `extended: "true"` for tiers using the optional commands. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.9.0` or pin a commit. The runner needs read access to this private repository.
+The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root`, `tier` and `extended`. Set `extended: "true"` for tiers using the optional commands. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.10.0` or pin a commit. The runner needs read access to this private repository.
 
 ## Rust policy
 

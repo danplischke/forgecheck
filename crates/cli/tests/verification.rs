@@ -121,7 +121,10 @@ fn python_results_and_matrix() {
     testkit::json::parse(result.as_bytes()).unwrap();
     p.write(
         "forgecheck.toml",
-        "[verification]\nindependent=true\nverifier=['python3','-c','import sys; sys.exit(77)']\n",
+        &format!(
+            "[verification]\nindependent=true\nverifier=['{}','-c','import sys; sys.exit(77)']\n",
+            if cfg!(windows) { "python" } else { "python3" }
+        ),
     );
     assert!(p.run(&["check"], 1).contains("incomplete"));
     p.write(
@@ -285,7 +288,13 @@ mod tests {
     p.write("src/lib.rs", &weak);
     let result = p.run(&["verify", "R1"], 1);
     assert!(result.contains("2/5 detected"), "{result}");
-    assert_eq!(result.matches("survived src/lib.rs:").count(), 3);
+    assert_eq!(
+        result
+            .replace('\\', "/")
+            .matches("survived src/lib.rs:")
+            .count(),
+        3
+    );
     assert_eq!(fs::read_to_string(p.0.join("src/lib.rs")).unwrap(), weak);
 }
 
@@ -582,4 +591,133 @@ pub fn double(a:i32)->i32 { a + a }
     }
     assert_eq!(all.trim(), format!("[{}]", individual.join(",")));
     assert_eq!(fs::read_to_string(p.0.join("src/lib.rs")).unwrap(), source);
+}
+
+#[test]
+fn optimized_python_cannot_get_credit_for_removed_assertions() {
+    let p = Project::new("optimize");
+    p.write(
+        "test_bad.py",
+        "import forgecheck\n@forgecheck.verifies('R1')\ndef test_false(): assert min(1,2)==2\n",
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_forgecheck"))
+        .current_dir(&p.0)
+        .env("PYTHONOPTIMIZE", "1")
+        .arg("verify")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("incomplete"));
+}
+
+#[test]
+fn registry_growth_during_verification_aborts_publication() {
+    let p = Project::new("new-row");
+    p.write(
+        "test_growth.py",
+        r#"import forgecheck
+@forgecheck.verifies("R1")
+def test_growth():
+    with open("requirements.toml","a") as doc:
+        doc.write("[[requirement]]\nid='R2'\ndescription='added'\n")
+    assert min(1,2)==1
+"#,
+    );
+    assert!(
+        p.run(&["verify", "--json"], 2)
+            .contains("workspace changed")
+    );
+    assert!(p.run(&["report"], 0).contains("verification unfinished"));
+}
+
+#[test]
+fn busy_workspace_never_overwrites_a_valid_record() {
+    let p = Project::new("locking");
+    p.write(
+        "test_x.py",
+        "import forgecheck\n@forgecheck.verifies('R1')\ndef test_x(): assert min(1,2)==1\n",
+    );
+    p.run(&["verify"], 0);
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(p.0.join("target/forgecheck/workspace.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    for cmd in ["verify", "report", "impact"] {
+        assert!(p.run(&[cmd, "--json"], 2).contains("busy"));
+    }
+    drop(lock);
+    assert!(p.run(&["report"], 0).contains("R1  verified"));
+}
+
+#[test]
+fn requirement_json_contract_and_exit_codes() {
+    use testkit::json::{self, Value};
+    let p = Project::new("contract");
+    p.write("requirements.toml","[[requirement]]\nid='R2'\ndescription='second'\n[[requirement]]\nid='R1'\ndescription='Unicode λ and \"quotes\"'\nsource='private'\n");
+    for (args, code, expected) in [
+        (&["check", "--json"][..], 1, 2),
+        (&["verify", "--json"], 1, 2),
+        (&["verify", "--impacted", "--json"], 1, 2),
+        (&["report", "--json"], 0, 2),
+        (&["impact", "--json"], 0, 2),
+        (&["next", "--json"], 0, 1),
+        (&["explain", "R1", "--json"], 0, 1),
+    ] {
+        let data = p.run(args, code);
+        let Value::Array(rows) = json::parse(data.as_bytes()).unwrap() else {
+            panic!("{data}")
+        };
+        assert_eq!(rows.len(), expected);
+        for (i, row) in rows.into_iter().enumerate() {
+            let doc = json::Document::strict(row).unwrap();
+            let value = |key| doc.get(key).unwrap().value().clone();
+            assert_eq!(value("id"), Value::String(format!("R{}", i + 1).into()));
+            assert_eq!(value("status"), Value::String("incomplete".into()));
+            assert_eq!(
+                value("source"),
+                if i == 0 {
+                    Value::String("private".into())
+                } else {
+                    Value::Null
+                }
+            );
+            assert_eq!(
+                value("description"),
+                Value::String(
+                    if i == 0 {
+                        "Unicode λ and \"quotes\""
+                    } else {
+                        "second"
+                    }
+                    .into()
+                )
+            );
+            assert!(
+                matches!(value("details"),Value::Array(lines) if !lines.is_empty() && lines.iter().all(|l|matches!(l,Value::String(_))))
+            );
+        }
+    }
+    let data = p.run(&["verify", "unknown", "--json"], 2);
+    let doc = json::Document::strict(json::parse(data.as_bytes()).unwrap()).unwrap();
+    assert!(matches!(
+        doc.get("error").unwrap().value(),
+        Value::String(_)
+    ));
+    let data = p.run(&["--version", "--json"], 0);
+    let doc = json::Document::strict(json::parse(data.as_bytes()).unwrap()).unwrap();
+    assert!(matches!(
+        doc.get("exit_code").unwrap().value(),
+        Value::Number(_)
+    ));
+    assert!(
+        matches!(doc.get("stdout").unwrap().value(),Value::String(s) if s.contains(env!("CARGO_PKG_VERSION")))
+    );
+    assert!(matches!(
+        doc.get("stderr").unwrap().value(),
+        Value::String(_)
+    ));
 }

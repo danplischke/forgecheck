@@ -12,8 +12,12 @@ use testkit::json::{self, Value};
 const PYTHON: &str = include_str!("../../../adapters/python/runner.py");
 const DECORATOR: &str = include_str!("../../../adapters/python/forgecheck.py");
 
+pub fn interpreter() -> std::ffi::OsString {
+    env::var_os("PYTHON").unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into())
+}
+
 fn python(path: &Path) -> Command {
-    let mut cmd = Command::new(env::var_os("PYTHON").unwrap_or_else(|| "python3".into()));
+    let mut cmd = Command::new(interpreter());
     cmd.args(["-B","-c",&format!("import types,sys\nm=types.ModuleType('forgecheck')\nexec({DECORATOR:?},m.__dict__)\nsys.modules['forgecheck']=m\n{PYTHON}")]).arg(path);
     cmd
 }

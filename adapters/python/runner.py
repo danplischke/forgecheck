@@ -35,6 +35,10 @@ if len(sys.argv) == 2:
                         raise ValueError("expected literal requirement IDs")
                     print(arg.value, node.lineno, name, int(all(map(trivial, node.body))), sep="\t")
 else:
+    # Optimized interpreters remove assert statements before execution.
+    if sys.flags.optimize:
+        print("Python optimization disables assertions", file=sys.stderr)
+        sys.exit(77)
     sys.path[:0] = [str(path.parent), str(pathlib.Path.cwd())]
     spec = importlib.util.spec_from_file_location("_forgecheck_test", path)
     module = importlib.util.module_from_spec(spec)

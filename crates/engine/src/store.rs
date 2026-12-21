@@ -14,6 +14,40 @@ pub struct Saved {
     pub hash: String,
     pub record: Record,
 }
+/// Keep the handle alive until the operation finishes. Leave the file in
+/// place so another process cannot lock a replacement inode.
+pub fn lock(dir: &Path, write: bool) -> Result<Option<fs::File>> {
+    let path = dir.join("workspace.lock");
+    let file = if write {
+        runner::ensure_dir(dir)?;
+        fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+    } else {
+        fs::File::open(&path)
+    };
+    let file = match file {
+        Ok(file) => file,
+        Err(e) if !write && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let result = if write {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    result.map_err(|e| match e {
+        fs::TryLockError::WouldBlock => {
+            "workspace is busy with another Forgecheck operation".to_owned()
+        }
+        fs::TryLockError::Error(e) => format!("{}: {e}", path.display()),
+    })?;
+    Ok(Some(file))
+}
+
 pub fn publish(path: &Path, data: &str) -> Result<()> {
     runner::ensure_dir(path.parent().ok_or("bad record path")?)?;
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));

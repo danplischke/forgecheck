@@ -17,6 +17,7 @@ pub struct Link {
     pub line: usize,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct Requirement {
     pub description: String,
     pub source: Option<String>,

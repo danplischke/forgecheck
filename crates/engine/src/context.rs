@@ -81,7 +81,7 @@ impl Context {
             .any(|l| l.file.extension().is_some_and(|s| s == "py"))
         {
             names.extend(["PYTHON", "PYTHONPATH", "PYTHONOPTIMIZE"].map(String::from));
-            let python = env::var_os("PYTHON").unwrap_or_else(|| "python3".into());
+            let python = runner::interpreter();
             add(runner::output(Command::new(python).args([
                 "-B",
                 "-c",
