@@ -1,9 +1,11 @@
 //! Per-target evidence, published atomically after checking the source snapshot.
 use crate::{
     analysis,
+    context::Context,
+    execution,
     impact::Index,
     registry::{Policy, Registry, Requirement, Result},
-    runner::{self, Binary},
+    runner,
 };
 use forgecheck_core::Status;
 use std::{
@@ -13,59 +15,14 @@ use std::{
 };
 use testkit::json::{Value, Writer};
 
-struct Record {
-    status: Status,
-    details: Vec<String>,
-}
-
-fn implementation_hits(
-    hits: &analysis::Hits,
-    registry: &Registry,
-    functions: &mut std::collections::BTreeSet<String>,
-) -> Result<analysis::Hits> {
-    // A hit in a test body alone cannot establish implementation reachability.
-    let mut production = analysis::Hits::new();
-    let paths: std::collections::BTreeSet<_> = hits.iter().map(|(path, _)| path).collect();
-    for path in paths {
-        if !registry.files.contains(path) || path.components().any(|c| c.as_os_str() == "tests") {
-            continue;
-        }
-        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let items = testkit::rustlex::items(&text).map_err(|e| format!("{e:?}"))?;
-        for func in items.functions {
-            if func.test
-                || func.cfg_test
-                || func.attributes.iter().any(|a| {
-                    a.text(&text)
-                        .is_some_and(|s| s.contains("verifies") || s.contains("::test"))
-                })
-            {
-                continue;
-            }
-            let Some(span) = func.body else { continue };
-            let start = text.get(..span.start).ok_or("bad span")?.lines().count();
-            let end = text.get(..span.end).ok_or("bad span")?.lines().count();
-            let before = production.len();
-            production.extend(
-                hits.iter()
-                    .filter(|(p, line)| p == path && (start..=end).contains(line))
-                    .cloned(),
-            );
-            if production.len() != before {
-                functions.insert(format!("function {}::{}", path.display(), func.name));
-            }
-        }
-    }
-    Ok(production)
-}
+use crate::store::{Record, Saved, publish};
 
 fn measure(
     id: &str,
     row: &Requirement,
     registry: &Registry,
     policy: &Policy,
-    binaries: &[Binary],
-    root: &Path,
+    observations: &execution::Observations,
     index: Option<&Index>,
 ) -> Result<Record> {
     let mut status = Status::Verified;
@@ -77,49 +34,21 @@ fn measure(
         details.push("no linked tests".into());
         status = Status::Incomplete
     }
-    for (index, link) in row.links.iter().enumerate() {
+    for link in &row.links {
         let location = format!("{}:{} {}", link.file.display(), link.line, link.name);
-        let outcome = if link.file.extension().is_some_and(|e| e == "py") {
-            runner::python_test(link)?
-        } else if let Some((bin, name)) = runner::resolve(root, binaries, link) {
-            let raw = root
-                .join("target/forgecheck")
-                .join(format!("{}-{index}.profraw", std::process::id()));
-            if raw.exists() {
-                fs::remove_file(&raw).map_err(|e| e.to_string())?;
-            }
-            let result =
-                runner::execute(bin, name, policy.coverage.then_some(raw.as_path()), false)?;
-            if policy.coverage && result == Status::Verified {
-                let observed = analysis::coverage(root, bin, &raw)?;
-                let reached = implementation_hits(&observed, registry, &mut functions)?;
-                observed_lines.extend(observed);
-                if reached.is_empty() {
-                    details.push(format!("{location}: no implementation coverage"));
-                    Status::Incomplete
-                } else {
-                    production.extend(reached);
-                    result
-                }
-            } else {
-                result
-            }
-        } else {
-            details.push(format!("{location}: missing or ambiguous compiled test"));
-            status = status.max(Status::Incomplete);
-            continue;
-        };
-        let outcome = if outcome == Status::Verified && link.placeholder {
-            details.push(format!("{location}: empty or constant-only test"));
-            Status::Incomplete
-        } else {
-            outcome
-        };
-        details.push(format!("{location}: {}", outcome.label()));
-        status = status.max(outcome);
+        let observation = observations
+            .get(link)
+            .ok_or("missing execution observation")?;
+        if let Some(reason) = observation.reason {
+            details.push(format!("{location}: {reason}"));
+        }
+        details.push(format!("{location}: {}", observation.status.label()));
+        status = status.max(observation.status);
+        functions.extend(observation.functions.iter().cloned());
+        observed_lines.extend(observation.observed.iter().cloned());
+        production.extend(observation.production.iter().cloned());
     }
     if policy.coverage {
-        details.extend(functions);
         if production.is_empty() {
             status = status.max(Status::Incomplete)
         }
@@ -153,13 +82,19 @@ fn measure(
         details.push(format!("verifier {program}: {}", outcome.label()));
         status = status.max(outcome);
     }
-    if status == Status::Verified
+    let scope = if status == Status::Verified
         && let Some(index) = index
-        && let Some(scope) = index.capture(id, row, &observed_lines)?
     {
-        details.insert(0, scope);
-    }
-    Ok(Record { status, details })
+        index.capture(id, row, &observed_lines)?
+    } else {
+        None
+    };
+    Ok(Record {
+        status,
+        details,
+        functions: functions.into_iter().collect(),
+        scope,
+    })
 }
 
 fn record_path(dir: &Path, target: &str, id: &str) -> PathBuf {
@@ -169,84 +104,17 @@ fn record_path(dir: &Path, target: &str, id: &str) -> PathBuf {
     ))
 }
 
-fn save(path: &Path, hash: &str, record: &Record) -> Result<()> {
-    runner::ensure_dir(path.parent().ok_or("bad record path")?)?;
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let data = format!(
-        "{hash}\n{}\n{}\n",
-        record.status.label(),
-        record.details.join("\n")
-    );
-    fs::write(&temp, data)
-        .and_then(|_| fs::rename(&temp, path))
-        .map_err(|e| e.to_string())
-}
-
-fn read(path: &Path, hash: &str) -> Result<Record> {
-    let incomplete = |why: &str| Record {
-        status: Status::Incomplete,
-        details: vec![why.into()],
-    };
-    let text = match fs::read_to_string(path) {
-        Ok(data) => data,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(incomplete("not run")),
-        Err(e) => return Err(e.to_string()),
-    };
-    let mut lines = text.lines();
-    if lines.next() != Some(hash) {
-        return Ok(incomplete("stale evidence"));
-    }
-    let status = match lines.next() {
-        Some("verified") => Status::Verified,
-        Some("failed") => Status::Failed,
-        Some("incomplete") => Status::Incomplete,
-        _ => return Err(format!("invalid evidence {}", path.display())),
-    };
-    Ok(Record {
-        status,
-        details: lines
-            .filter(|s| !s.starts_with("scope "))
-            .map(String::from)
-            .collect(),
-    })
-}
-
-fn needs_run(
-    path: &Path,
-    hash: &str,
-    index: Option<&Index>,
-    id: &str,
-    row: &Requirement,
+fn lost_overlap<'a>(
     previous: &str,
     target: &str,
-) -> Result<bool> {
-    let text = match fs::read_to_string(path) {
-        Ok(data) => data,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-        Err(e) => return Err(e.to_string()),
-    };
-    let mut lines = text.lines();
-    let exact = lines.next() == Some(hash);
-    if lines.next() != Some("verified") {
-        return Ok(true);
-    }
-    if !exact && !index.is_some_and(|i| lines.clone().next().is_some_and(|s| i.matches(id, row, s)))
-    {
-        return Ok(true);
-    }
-    Ok(lost_overlap(previous, target, lines))
-}
-
-fn lost_overlap<'a>(previous: &str, target: &str, details: impl Iterator<Item = &'a str>) -> bool {
+    mut details: impl Iterator<Item = &'a str>,
+) -> bool {
     let prefix = format!("{target} function ");
     let prior: std::collections::BTreeSet<_> = previous
         .lines()
         .filter_map(|s| s.strip_prefix(&prefix))
         .collect();
-    !prior.is_empty()
-        && !details
-            .filter_map(|s| s.strip_prefix("function "))
-            .any(|name| prior.contains(name))
+    !prior.is_empty() && !details.any(|name| prior.contains(name))
 }
 
 pub fn quote(s: &str) -> Result<String> {
@@ -280,14 +148,14 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
                 continue;
             }
             let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-            if let Some(id) = text.lines().nth(2)
-                && !registry.requirements.contains_key(id)
-            {
+            let id = text.lines().nth(2).ok_or("damaged verification baseline")?;
+            if !registry.requirements.contains_key(id) {
                 return Err(format!("previously verified requirement {id} was removed"));
             }
         }
     }
-    let host = runner::host()?;
+    let context = Context::capture(&registry, &policy)?;
+    let host = context.host.clone();
     if action == "verify" && !policy.targets.is_empty() && !policy.targets.contains(&host) {
         return Err(format!("host {host} is outside the configured matrix"));
     }
@@ -318,15 +186,19 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
                 if selective && target != &host {
                     continue;
                 }
-                if needs_run(
-                    &record_path(&dir, target, id),
-                    &hash,
-                    index.as_ref(),
-                    id,
-                    row,
-                    &previous,
-                    target,
-                )? {
+                let saved = Saved::load(&record_path(&dir, target, id), &context, target)?;
+                let record = saved.record;
+                if record.status != Status::Verified
+                    || (saved.hash != hash
+                        && !index.as_ref().is_some_and(|i| {
+                            record.scope.as_ref().is_some_and(|s| i.matches(id, row, s))
+                        }))
+                    || lost_overlap(
+                        &previous,
+                        target,
+                        record.functions.iter().map(String::as_str),
+                    )
+                {
                     needed = true;
                     break;
                 }
@@ -339,41 +211,25 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
     }
     if action == "verify" {
         runner::ensure_dir(&dir)?;
+        if Path::new("requirements.toml").is_file() {
+            publish(&dir.join("native-registry"), "requirements.toml")?;
+        }
         for (id, row) in &selected_rows {
-            save(
+            Record::incomplete("verification unfinished").save(
                 &record_path(&dir, &host, id),
                 &registry.row_hash(id, row)?,
-                &Record {
-                    status: Status::Incomplete,
-                    details: vec!["verification unfinished".into()],
-                },
+                &context,
             )?;
         }
-        let rust = selected_rows.iter().any(|(_, row)| {
-            row.links
-                .iter()
-                .any(|l| l.file.extension().is_some_and(|s| s == "rs"))
-        });
-        let binaries = if rust {
-            runner::build(
-                &root,
-                policy.coverage,
-                selected_rows.iter().flat_map(|(_, row)| row.links.iter()),
-            )?
-        } else {
-            vec![]
-        };
+        let observations = execution::execute(
+            &registry,
+            &root,
+            policy.coverage,
+            selected_rows.iter().flat_map(|(_, row)| row.links.iter()),
+        )?;
         let mut pending = Vec::new();
         for (id, row) in &selected_rows {
-            let record = measure(
-                id,
-                row,
-                &registry,
-                &policy,
-                &binaries,
-                &root,
-                index.as_ref(),
-            )?;
+            let record = measure(id, row, &registry, &policy, &observations, index.as_ref())?;
             pending.push((
                 record_path(&dir, &host, id),
                 registry.row_hash(id, row)?,
@@ -392,7 +248,7 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
             return Err("workspace changed during verification, rerun".into());
         }
         for (path, hash, record) in pending {
-            save(&path, &hash, &record)?;
+            record.save(&path, &hash, &context)?;
         }
     }
     let mut reports = vec![];
@@ -410,9 +266,18 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
             String::new()
         };
         for target in &targets {
-            let mut record = read(&record_path(&dir, target, id), &hash)?;
+            let saved = Saved::load(&record_path(&dir, target, id), &context, target)?;
+            let mut record = if !saved.hash.is_empty() && saved.hash != hash {
+                Record::incomplete("stale evidence")
+            } else {
+                saved.record
+            };
             if policy.ratchet && record.status == Status::Verified {
-                if lost_overlap(&previous, target, record.details.iter().map(String::as_str)) {
+                if lost_overlap(
+                    &previous,
+                    target,
+                    record.functions.iter().map(String::as_str),
+                ) {
                     record.status = Status::Incomplete;
                     details.push(format!(
                         "{target}: no overlap with previously verified functions"
@@ -420,26 +285,28 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
                 }
                 baseline_lines.extend(
                     record
-                        .details
+                        .functions
                         .iter()
-                        .filter(|s| s.starts_with("function "))
-                        .map(|s| format!("{target} {s}")),
+                        .map(|s| format!("{target} function {s}")),
                 );
             }
+            record
+                .details
+                .extend(record.functions.iter().map(|s| format!("function {s}")));
             status = status.max(record.status);
             details.push(format!("{target}: {}", record.status.label()));
             details.extend(record.details);
         }
         if policy.ratchet {
             if status == Status::Verified && action == "verify" {
-                save(
+                publish(
                     &baseline,
-                    &registry.fingerprint,
-                    &Record {
-                        status,
-                        details: baseline_lines,
-                    },
-                )?
+                    &format!(
+                        "{}\nverified\n{}\n",
+                        registry.fingerprint,
+                        baseline_lines.join("\n")
+                    ),
+                )?;
             } else if status != Status::Verified && baseline.exists() {
                 reports_regressed = true;
                 details.push("regression from verified".into());

@@ -249,6 +249,7 @@ pub fn execute(
 pub fn python_test(link: &Link) -> Result<Status> {
     let result = python(&link.file)
         .arg(&link.name)
+        .arg(link.line.to_string())
         .output()
         .map_err(|e| e.to_string())?;
     if !result.status.success() {
@@ -266,16 +267,6 @@ pub fn python_test(link: &Link) -> Result<Status> {
         Some(0 | 77) => Status::Incomplete,
         _ => Status::Failed,
     })
-}
-
-pub fn host() -> Result<String> {
-    if !Path::new("Cargo.toml").exists() {
-        return Ok(format!("{}-{}", env::consts::ARCH, env::consts::OS));
-    }
-    output(Command::new("rustc").arg("-vV"))?
-        .lines()
-        .find_map(|s| s.strip_prefix("host: ").map(String::from))
-        .ok_or_else(|| "unknown rustc host".into())
 }
 
 pub fn ensure_dir(path: &Path) -> Result<()> {

@@ -36,6 +36,17 @@ impl Index {
             let Ok(text) = std::str::from_utf8(&data) else {
                 return Ok(data);
             };
+            // Moving an earlier body can change later source coordinates.
+            if (text.contains("line") || text.contains("column")) && text.contains('!') {
+                let tokens = xtask::mutants::schema::code(text);
+                if tokens.windows(2).any(|pair| {
+                    matches!(pair, [name,bang]
+                    if matches!(name.span.text(text), Some("line" | "column"))
+                        && bang.span.text(text)==Some("!"))
+                }) {
+                    return Ok(data);
+                }
+            }
             let Ok(items) = rustlex::items(text) else {
                 return Ok(data);
             };

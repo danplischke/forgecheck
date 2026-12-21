@@ -9,7 +9,7 @@ use xtask::toml::{self, Table, Value};
 
 pub type Result<T> = std::result::Result<T, String>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Link {
     pub placeholder: bool,
     pub file: PathBuf,
@@ -30,6 +30,7 @@ pub struct Policy {
     pub independent: Vec<String>,
     pub targets: Vec<String>,
     pub ratchet: bool,
+    pub environment: Vec<String>,
 }
 
 fn strings(table: &Table, key: &str) -> Result<Vec<String>> {
@@ -72,6 +73,7 @@ impl Policy {
                     "mutation",
                     "independent",
                     "verifier",
+                    "environment",
                 ][..],
             ),
             ("platforms", &["targets"][..]),
@@ -93,6 +95,14 @@ impl Policy {
                 return Err("verification requires execution".into());
             }
             policy.mutation = boolean(t, "mutation", false)?;
+            policy.environment = strings(t, "environment")?;
+            if policy
+                .environment
+                .iter()
+                .any(|key| key.contains(['=', '\0']))
+            {
+                return Err("invalid environment name".into());
+            }
             policy.coverage = boolean(t, "coverage", false)? || policy.mutation;
             if boolean(t, "independent", false)? {
                 policy.independent = strings(t, "verifier")?;
@@ -123,6 +133,7 @@ impl Policy {
 pub struct Registry {
     pub requirements: BTreeMap<String, Requirement>,
     pub fingerprint: String,
+    pub environment: BTreeSet<String>,
     pub files: Vec<PathBuf>,
 }
 
@@ -191,10 +202,6 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn fingerprint(files: &[PathBuf]) -> Result<String> {
-    fingerprint_with(files, |_, data| Ok(data))
-}
-
 pub fn fingerprint_with(
     files: &[PathBuf],
     mut contents: impl FnMut(&Path, Vec<u8>) -> Result<Vec<u8>>,
@@ -216,6 +223,37 @@ pub fn fingerprint_with(
         add(&contents(file, data)?)?;
     }
     Ok(sha256::hex(&hash.finish()))
+}
+
+fn qualified(f: &rustlex::Function<'_>, modules: &[rustlex::Module<'_>]) -> String {
+    let mut name = f.name.trim_start_matches("r#").to_string();
+    let mut parent = f.module;
+    while let Some(module) = parent.and_then(|m| modules.get(m)) {
+        name = format!("{}::{name}", module.name.trim_start_matches("r#"));
+        parent = module.parent;
+    }
+    name
+}
+
+// libtest only lists the active name. Account for inactive alternatives too.
+pub fn ambiguous_tests(file: &Path) -> Result<BTreeSet<String>> {
+    let source = fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let items = rustlex::items(&source).map_err(|e| format!("{e:?}"))?;
+    let mut names = BTreeSet::new();
+    let mut ambiguous = BTreeSet::new();
+    for f in &items.functions {
+        if f.test
+            || f.attributes
+                .iter()
+                .any(|a| a.text(&source).is_some_and(|s| s.contains("test")))
+        {
+            let name = qualified(f, &items.modules);
+            if !names.insert(name.clone()) {
+                ambiguous.insert(name);
+            }
+        }
+    }
+    Ok(ambiguous)
 }
 
 pub fn rust_links(file: &Path, text: &str) -> Result<Vec<(String, Link)>> {
@@ -284,12 +322,7 @@ pub fn rust_links(file: &Path, text: &str) -> Result<Vec<(String, Link)>> {
                 f.name
             ));
         }
-        let mut name = f.name.trim_start_matches("r#").to_string();
-        let mut parent = f.module;
-        while let Some(module) = parent.and_then(|m| items.modules.get(m)) {
-            name = format!("{}::{name}", module.name.trim_start_matches("r#"));
-            parent = module.parent;
-        }
+        let name = qualified(&f, &items.modules);
         let link = Link {
             placeholder: f.placeholder(text),
             file: file.into(),
@@ -315,6 +348,15 @@ impl Registry {
         let mut files = vec![];
         walk(Path::new("."), &mut files)?;
         files.sort();
+        let mut environment = BTreeSet::new();
+        let fingerprint = fingerprint_with(&files, |file, data| {
+            if file.extension().is_some_and(|s| s == "rs")
+                && let Ok(source) = std::str::from_utf8(&data)
+            {
+                super::context::discover(source, &mut environment);
+            }
+            Ok(data)
+        })?;
         if !Path::new("requirements.toml").is_file() {
             let requirements = super::legacy::load(&files)?;
             if requirements.is_empty() {
@@ -322,7 +364,8 @@ impl Registry {
             }
             return Ok(Self {
                 requirements,
-                fingerprint: fingerprint(&files)?,
+                fingerprint,
+                environment,
                 files,
             });
         }
@@ -348,7 +391,8 @@ impl Registry {
         }
         Ok(Self {
             requirements,
-            fingerprint: fingerprint(&files)?,
+            fingerprint,
+            environment,
             files,
         })
     }

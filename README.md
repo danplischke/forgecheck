@@ -10,6 +10,10 @@ forgecheck --help
 forgecheck --root ../my-project spec check
 ```
 
+## Reading a result
+
+A verified requirement passed its configured checks. A test can exercise unrelated code and detect every mutation there. Review the assertions against the actual claim, particularly on the first run. For critical behavior add an independent oracle. Use full `verify` to gate execution. `report` is informational except for configured regressions.
+
 ## Verify a requirement
 
 Run the checked-in example from the Forgecheck checkout.
@@ -45,6 +49,8 @@ fn rejects_reversed_ranges() {
 
 List multiple IDs as separate string literals. The attribute validates IDs and leaves the function and harness intact. Keep the fully qualified spelling. The runner reads Rust tokens and matches source locations and module names against compiled libtest names. An adjacent `// spec: REQ-427` above the test attributes provides the same link without a macro dependency. Custom harnesses, generated tests and nonstandard module layouts may require an adapter.
 
+The dependency inventory rejects paths outside the checked workspace, including the sibling checkout above. Use the comment syntax in projects that enforce a local-only inventory, or vendor the macro and core crates inside the project.
+
 Python users can add `adapters/python` to their import path and apply `@forgecheck.verifies("REQ-427")` above a test. The CLI embeds this module, discovers decorators with Python's AST and executes synchronous test functions and unittest methods in separate processes. Set `PYTHON` to the desired interpreter. Tests that require pytest fixtures need a separate runner.
 
 | Command | Behavior |
@@ -60,6 +66,14 @@ Python users can add `adapters/python` to their import path and apply `@forgeche
 Append `--json` for machine output. Requirement commands return an array. Other checks return an object with the exit code and captured streams. Verification exits 0 when all required evidence passes, 1 for failed or incomplete evidence, and 2 for setup or input errors. A failed test outranks missing evidence. Ignored, disabled, ambiguous and unlinked tests leave a requirement incomplete.
 
 With an existing TSV registry and no requirements.toml, `verify ID` reads tested rows and Rust citations directly. Run `spec check` separately to validate the source registry. Evidence refers to the source file and row so quotations stay in the original repository. File-level, non-libtest and Python comment citations can require manual reconciliation.
+
+## Evidence integrity
+
+A verification pass runs each distinct linked test once and shares that observation and coverage with its requirements. Mutation campaigns and independent verifiers still run per requirement. Rust tests with competing source definitions under the same qualified name in one file are incomplete, even if only one variant compiled. Python checks the decorated function against its original source location. Wrappers that substitute another callable can be rejected.
+
+Version 0.7 stores structured JSON in the existing per-target records. Rerun full verification on each target after upgrading. Existing regression baselines remain in use. Preserve `target/forgecheck/native-registry` with the baselines in CI. Once the marker exists, deleting `requirements.toml` fails the gate. When intentionally migrating away from the native registry, review and archive the marker and baseline together. For a clean checkout, `prevent_regression = true` requires a native or legacy registry.
+
+Local evidence tracks the target, compiler and Cargo versions for Rust, Python interpreter identity for linked Python tests, common build flags and simple literal Rust `env!` and `option_env!` references. Use `environment = ["APP_MODE"]` under `[verification]` to track additional non-sensitive runtime inputs. Values contribute to a digest. Imported target records must match their target directory, but only the producing machine can check its environment. Treat records as trusted local artifacts.
 
 ## Verify the verifier
 
@@ -106,7 +120,7 @@ A workspace fingerprint invalidates results conservatively when project files ch
 
 Enable `coverage = true` under `[verification]` and run `forgecheck verify` once. After editing code, use `forgecheck impact` to preview the requirements and `forgecheck verify --impacted` for a local feedback run. Append `--json` to either command. An empty selection prints `[]` in JSON mode and runs no tests.
 
-For each verified Rust requirement and target, Forgecheck fingerprints the linked test bodies and whole functions reached by LLVM coverage, including helpers. Editing a shared function selects every requirement that reached it. Editing another body in the same file can leave those requirements out, even when line numbers shift. Each record retains its own starting point across partial runs.
+For each verified Rust requirement and target, Forgecheck fingerprints the linked test bodies and whole functions reached by LLVM coverage, including helpers. Editing a shared function selects every requirement that reached it. Editing another body in the same file can leave those requirements out, even when line numbers shift. Files with direct `line!` or `column!` calls invalidate broadly to account for position changes. Each record retains its own starting point across partial runs.
 
 Changes outside function bodies, including signatures, imports, build scripts, configuration and dependency files, trigger broad reverification. Missing, failing and incomplete records are retried. Without usable coverage, with Python links or with an independent verifier, workspace changes trigger the full fallback for those rows.
 
@@ -147,7 +161,7 @@ only = ["crates/codec"]
 deny = ["fs", "process"]
 ```
 
-The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root` and `tier`. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.6.0` or pin a commit. The runner needs read access to this private repository.
+The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root` and `tier`. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.7.0` or pin a commit. The runner needs read access to this private repository.
 
 ## Rust policy
 

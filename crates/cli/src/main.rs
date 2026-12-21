@@ -7,13 +7,16 @@ use std::{
 };
 use xtask::toml;
 mod analysis;
+mod context;
 mod deps;
 mod evidence;
+mod execution;
 mod impact;
 mod legacy;
 mod lint;
 mod registry;
 mod runner;
+mod store;
 
 const HELP: &str = "forgecheck [--root DIR] COMMAND [--json]
   spec check [--require-text] validate either supported registry format
@@ -49,6 +52,19 @@ fn run() -> Result<ExitCode, String> {
     }
     let args: Vec<_> = args.collect();
     let mut words: Vec<_> = args.iter().map(String::as_str).collect();
+    // Check before dispatch, including JSON and explicit tiers. Removing a
+    // registry must not silently turn a requirements gate into a command list.
+    if matches!(
+        words.first(),
+        Some(&("check" | "verify" | "report" | "impact" | "next" | "explain"))
+    ) && !Path::new("requirements.toml").is_file()
+        && (Path::new("target/forgecheck/native-registry").exists()
+            || (!Path::new("spec-coverage/documents.tsv").is_file()
+                && Path::new("forgecheck.toml").exists()
+                && registry::Policy::load()?.ratchet))
+    {
+        return Err("required requirements.toml is missing".into());
+    }
     let json = words.last() == Some(&"--json");
     if json {
         words.pop();

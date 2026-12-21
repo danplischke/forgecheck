@@ -18,10 +18,14 @@ impl Project {
         fs::write(self.0.join(file), text).unwrap()
     }
     fn run(&self, args: &[&str], code: i32) -> String {
+        self.run_with(args, code, "a")
+    }
+    fn run_with(&self, args: &[&str], code: i32, mode: &str) -> String {
         let result = Command::new(env!("CARGO_BIN_EXE_forgecheck"))
             .current_dir(&self.0)
             .args(args)
             .env("CARGO_NET_OFFLINE", "true")
+            .env("FC_TEST_MODE", mode)
             .env_remove("CARGO_TARGET_DIR")
             .output()
             .unwrap();
@@ -419,5 +423,123 @@ fn selective_verification_without_coverage_is_conservative() {
     assert!(
         result.contains("R1  verified") && result.contains("R2  verified"),
         "{result}"
+    );
+}
+
+#[test]
+fn integrity_disabled_rust_test_cannot_borrow_a_name() {
+    let p = Project::new("shadow-rust");
+    p.rust();
+    p.write(
+        "src/lib.rs",
+        r#"// spec: R1
+#[cfg(any())]
+#[test] fn same(){panic!("not run")}
+#[test] fn same(){assert_eq!(1+1,2);}"#,
+    );
+    assert!(p.run(&["verify"], 1).contains("ambiguous"));
+}
+
+#[test]
+fn integrity_shadowed_python_test_is_incomplete() {
+    let p = Project::new("shadow-py");
+    for replacement in [
+        "def test_case(): assert 1==1",
+        "@forgecheck.verifies('R1')\ndef test_case(): assert min(1,2)==1",
+    ] {
+        p.write("test.py",&format!("import forgecheck\n@forgecheck.verifies('R1')\ndef test_case(): raise AssertionError\n{replacement}\n"));
+        assert!(p.run(&["verify"], 1).contains("incomplete"));
+    }
+}
+
+#[test]
+fn integrity_registry_removal_does_not_disable_gate() {
+    let p = Project::new("lost-registry");
+    p.write(
+        "forgecheck.toml",
+        "[tiers]\nfast=[['cargo','--version']]\n[policy]\nprevent_regression=true\n",
+    );
+    p.write(
+        "test.py",
+        "import forgecheck\n@forgecheck.verifies('R1')\ndef test_case(): assert min(1,2)==1\n",
+    );
+    p.run(&["check"], 0);
+    fs::remove_file(p.0.join("requirements.toml")).unwrap();
+    assert!(p.run(&["check", "--json"], 2).contains("requirements.toml"));
+}
+
+#[test]
+fn integrity_build_environment_invalidates_records() {
+    let p = Project::new("env");
+    p.rust();
+    p.write(
+        "src/lib.rs",
+        r#"// spec: R1
+#[test] fn configured(){assert_eq!(env!("FC_TEST_MODE"), "a");}"#,
+    );
+    p.run(&["verify"], 0);
+    assert!(p.run_with(&["report"], 0, "b").contains("stale"));
+    assert!(p.run_with(&["impact"], 0, "b").contains("R1"));
+    assert!(
+        p.run_with(&["verify", "--impacted"], 1, "b")
+            .contains("failed")
+    );
+}
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn integrity_position_sensitive_code_cannot_skip_a_line_shift() {
+    let p = Project::new("shift");
+    p.rust();
+    p.write("forgecheck.toml", "[verification]\ncoverage=true\n");
+    let source = "pub fn other()->i32 { 3 }\npub fn where_am_i()->u32 { line!() }\n// spec: R1\n#[test] fn position(){assert_eq!(where_am_i(),2);}";
+    p.write("src/lib.rs", source);
+    p.run(&["verify"], 0);
+    p.write("src/lib.rs", &source.replace("{ 3 }", "{\n3 }"));
+    assert!(p.run(&["verify", "--impacted"], 1).contains("failed"));
+}
+
+#[test]
+fn integrity_shared_test_runs_once_per_invocation() {
+    let p = split("shared-test");
+    p.write(
+        "src/lib.rs",
+        r#"// spec: R1,R2
+#[test] fn count(){
+    std::fs::OpenOptions::new().write(true).create_new(true).open("target/once").unwrap();
+}"#,
+    );
+    let result = p.run(&["verify"], 0);
+    assert!(result.contains("R1  verified") && result.contains("R2  verified"));
+}
+
+#[test]
+fn integrity_declared_environment_and_target_are_bound_to_evidence() {
+    let p = Project::new("context-target");
+    p.write("test.py","import forgecheck, os\n@forgecheck.verifies('R1')\ndef test_case(): assert os.environ['FC_TEST_MODE']=='a'\n");
+    let host = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    p.write("forgecheck.toml",&format!("[verification]\nenvironment=['FC_TEST_MODE']\n[platforms]\ntargets=['{host}','missing-host']\n"));
+    p.run(&["verify"], 1);
+    let dir = p.0.join("target/forgecheck");
+    let source = fs::read_dir(dir.join(host))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::create_dir(dir.join("missing-host")).unwrap();
+    fs::copy(
+        &source,
+        dir.join("missing-host").join(source.file_name().unwrap()),
+    )
+    .unwrap();
+    assert!(p.run(&["report"], 0).contains("invalid hash or target"));
+    assert!(
+        p.run_with(&["report"], 0, "b")
+            .contains("build context changed")
+    );
+    assert!(
+        p.run_with(&["verify", "--impacted"], 1, "b")
+            .contains("failed")
     );
 }

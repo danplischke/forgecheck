@@ -39,7 +39,9 @@ else:
     spec = importlib.util.spec_from_file_location("_forgecheck_test", path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    # Execute the source we inspected, avoiding timestamp-based bytecode reuse.
+    source = path.read_bytes()
+    exec(compile(source, str(path), "exec"), module.__dict__)
     owner, _, name = sys.argv[2].rpartition(".")
     if owner:
         case = getattr(module, owner)(name)
@@ -52,6 +54,17 @@ else:
         if inspect.iscoroutinefunction(function) or inspect.isgeneratorfunction(function):
             raise TypeError("use a synchronous test or IsolatedAsyncioTestCase")
         case = unittest.FunctionTestCase(function)
+    function = getattr(case, name) if owner else function
+    code = getattr(function, "__code__", None)
+    node = next((n for n in ast.walk(ast.parse(source, str(path)))
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                 and n.lineno == int(sys.argv[3]) and n.name == name), None)
+    if (node is None or not node.decorator_list or code is None
+            or code.co_filename != str(path)
+            or code.co_firstlineno != node.decorator_list[0].lineno
+            or not getattr(function, "__forgecheck_ids__", None)
+            or inspect.isgeneratorfunction(function) or inspect.isasyncgenfunction(function)):
+        sys.exit(77)
     result = unittest.TextTestRunner().run(unittest.TestSuite([case]))
     if result.skipped or result.expectedFailures or result.testsRun != 1:
         sys.exit(77)
