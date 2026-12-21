@@ -262,4 +262,4 @@ FORGECHECK_FIXTURES=/path/to/reference-workspace cargo test --workspace -- --inc
 
 The second command includes the tests that require external project fixtures and reference documents. The default suite uses synthetic fixtures and bundled test vectors.
 
-The source components are licensed under MIT OR Apache-2.0.
+The source components are licensed under [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE), at your option.
