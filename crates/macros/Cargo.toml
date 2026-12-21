@@ -1,0 +1,16 @@
+[package]
+name = "forgecheck-macros"
+version = "0.3.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+name = "forgecheck"
+proc-macro = true
+
+[dependencies]
+forgecheck-core = { path = "../core" }

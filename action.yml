@@ -3,7 +3,7 @@ description: Run a configured quality tier on a trusted Rust workspace
 inputs:
   tier:
     description: Tier defined in forgecheck.toml
-    default: fast
+    default: ""
   root:
     description: Workspace directory
     default: .
@@ -19,4 +19,8 @@ runs:
         cd "$GITHUB_ACTION_PATH"
         cargo build --release --locked --offline --target-dir "$RUNNER_TEMP/forgecheck" -p forgecheck
         cd "$GITHUB_WORKSPACE"
-        "$RUNNER_TEMP/forgecheck/release/forgecheck" --root "$CHECK_ROOT" check --tier "$CHECK_TIER"
+        args=(--root "$CHECK_ROOT" check)
+        if [[ -n "$CHECK_TIER" ]]; then
+          args+=(--tier "$CHECK_TIER")
+        fi
+        "$RUNNER_TEMP/forgecheck/release/forgecheck" "${args[@]}"

@@ -113,6 +113,15 @@ pub const SKIP: [&str; 2] = ["fixtures", "target"];
 
 /// Scans every `.rs` file below the [`ROOTS`] of `tree`.
 pub fn scan(tree: &dyn Tree) -> Result<Scan, Error> {
+    scan_names(tree, false)
+}
+
+/// Preserve inline module paths for exact libtest name matching.
+pub fn scan_qualified(tree: &dyn Tree) -> Result<Scan, Error> {
+    scan_names(tree, true)
+}
+
+fn scan_names(tree: &dyn Tree, qualified: bool) -> Result<Scan, Error> {
     let mut scan = Scan::default();
     let mut programs: BTreeSet<String> = BTreeSet::new();
     for root in ROOTS {
@@ -127,7 +136,7 @@ pub fn scan(tree: &dyn Tree) -> Result<Scan, Error> {
             if path.ends_with(".rs") {
                 let source = tree.need(&path)?;
                 let program = programs.contains(&path);
-                scan_file(tree, &path, &source, program, &mut scan)?;
+                scan_file(tree, &path, &source, program, &mut scan, qualified)?;
             }
         }
     }
@@ -289,6 +298,7 @@ fn scan_file(
     source: &str,
     program: bool,
     scan: &mut Scan,
+    qualified: bool,
 ) -> Result<(), Error> {
     let tokens = rustlex::tokens(source);
     let starts: Vec<usize> = std::iter::once(0)
@@ -407,8 +417,12 @@ fn scan_file(
         {
             tags = tags_at(body.start, true);
         }
+        let mut name = function.name.to_string();
         let mut module = function.module;
         while let Some(outer) = module.and_then(|index| items.modules.get(index)) {
+            if qualified {
+                name = format!("{}::{name}", outer.name);
+            }
             attributes.extend(outer.attributes.iter().map(attribute));
             if tags.is_empty() {
                 tags = tags_at(outer.span.start, false);
@@ -431,7 +445,7 @@ fn scan_file(
         scan.tests.push(Test {
             file: path.to_string(),
             line: line_of(&starts, name_at),
-            name: function.name.to_string(),
+            name,
             runs: !attributes.iter().any(|a| ignored(a) || conditional(a)),
             tags,
         });

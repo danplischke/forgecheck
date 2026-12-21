@@ -1,0 +1,7 @@
+[[requirement]]
+id = "REQ-427"
+description = "Reject reversed ranges."
+
+[[requirement]]
+id = "REQ-428"
+description = "Accept equal endpoints."

@@ -1,0 +1,345 @@
+//! Registry parsing, source inventory, and conservative cache invalidation.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+use testkit::{rustlex, sha256};
+use xtask::toml::{self, Table, Value};
+
+pub type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Clone)]
+pub struct Link {
+    pub file: PathBuf,
+    pub name: String,
+    pub line: usize,
+}
+
+pub struct Requirement {
+    pub description: String,
+    pub source: Option<String>,
+    pub links: Vec<Link>,
+}
+
+#[derive(Default)]
+pub struct Policy {
+    pub coverage: bool,
+    pub mutation: bool,
+    pub independent: Vec<String>,
+    pub targets: Vec<String>,
+    pub ratchet: bool,
+}
+
+fn strings(table: &Table, key: &str) -> Result<Vec<String>> {
+    table
+        .get(key)
+        .map(|v| {
+            v.as_array()
+                .ok_or_else(|| format!("{key} must be a string array"))?
+                .iter()
+                .map(|s| {
+                    s.as_str()
+                        .filter(|v| !v.is_empty())
+                        .map(String::from)
+                        .ok_or_else(|| format!("invalid {key} value"))
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| Ok(vec![]))
+}
+
+fn boolean(table: &Table, key: &str, default: bool) -> Result<bool> {
+    table.get(key).map_or(Ok(default), |v| {
+        v.as_bool().ok_or_else(|| format!("{key} must be boolean"))
+    })
+}
+
+impl Policy {
+    pub fn load() -> Result<Self> {
+        let mut policy = Self::default();
+        if !Path::new("forgecheck.toml").exists() {
+            return Ok(policy);
+        }
+        let config = super::config()?;
+        for (key, keys) in [
+            (
+                "verification",
+                &[
+                    "execution",
+                    "coverage",
+                    "mutation",
+                    "independent",
+                    "verifier",
+                ][..],
+            ),
+            ("platforms", &["targets"][..]),
+            ("policy", &["prevent_regression"][..]),
+        ] {
+            if let Some(value) = config.get(key) {
+                let table = value
+                    .as_table()
+                    .ok_or_else(|| format!("expected [{key}]"))?;
+                for entry in &table.entries {
+                    if !keys.contains(&entry.key.as_str()) {
+                        return Err(format!("unknown {key}.{}", entry.key));
+                    }
+                }
+            }
+        }
+        if let Some(t) = config.table("verification") {
+            if !boolean(t, "execution", true)? {
+                return Err("verification requires execution".into());
+            }
+            policy.mutation = boolean(t, "mutation", false)?;
+            policy.coverage = boolean(t, "coverage", false)? || policy.mutation;
+            if boolean(t, "independent", false)? {
+                policy.independent = strings(t, "verifier")?;
+                if policy.independent.is_empty() {
+                    return Err(
+                        "independent verification requires verifier = [program, ...]".into(),
+                    );
+                }
+            }
+        }
+        if let Some(t) = config.table("platforms") {
+            policy.targets = strings(t, "targets")?;
+            if policy
+                .targets
+                .iter()
+                .any(|t| !forgecheck_core::valid_id(t) || t.contains(':'))
+            {
+                return Err("invalid platform target".into());
+            }
+        }
+        if let Some(t) = config.table("policy") {
+            policy.ratchet = boolean(t, "prevent_regression", false)?;
+        }
+        Ok(policy)
+    }
+}
+
+pub struct Registry {
+    pub requirements: BTreeMap<String, Requirement>,
+    pub fingerprint: String,
+    pub files: Vec<PathBuf>,
+}
+
+fn read_registry() -> Result<BTreeMap<String, Requirement>> {
+    let text =
+        fs::read_to_string("requirements.toml").map_err(|e| format!("requirements.toml: {e}"))?;
+    let doc = toml::parse(&text).map_err(|e| e.to_string())?;
+    let rows = doc
+        .get("requirement")
+        .and_then(Value::as_array)
+        .filter(|r| !r.is_empty())
+        .ok_or("expected [[requirement]]")?;
+    let mut result = BTreeMap::new();
+    for row in rows {
+        let table = row.as_table().ok_or("invalid requirement")?;
+        let field = |key: &str| {
+            table
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from)
+                .ok_or_else(|| format!("line {}: invalid {key}", table.line))
+        };
+        let id = field("id")?;
+        if !forgecheck_core::valid_id(&id) || result.contains_key(&id) {
+            return Err(format!("invalid or duplicate ID {id}"));
+        }
+        let source = table.get("source").map(|_| field("source")).transpose()?;
+        result.insert(
+            id,
+            Requirement {
+                description: field("description")?,
+                source,
+                links: vec![],
+            },
+        );
+    }
+    Ok(result)
+}
+
+fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
+            if !matches!(
+                entry.file_name().to_str(),
+                Some(
+                    ".git"
+                        | "target"
+                        | ".venv"
+                        | "venv"
+                        | "__pycache__"
+                        | "node_modules"
+                        | ".pytest_cache"
+                        | ".forgecheck"
+                )
+            ) {
+                walk(&path, files)?
+            }
+        } else if kind.is_file() {
+            files.push(path.strip_prefix(".").unwrap_or(&path).to_path_buf());
+        }
+    }
+    Ok(())
+}
+
+pub fn fingerprint(files: &[PathBuf]) -> Result<String> {
+    let mut hash = sha256::Hasher::new();
+    let mut add = |bytes: &[u8]| -> Result<()> {
+        hash.update(&(bytes.len() as u64).to_le_bytes())
+            .map_err(|_| "input too large")?;
+        hash.update(bytes).map_err(|_| "input too large".into())
+    };
+    add(env!("CARGO_PKG_VERSION").as_bytes())?;
+    for file in files {
+        if file == Path::new("requirements.toml") {
+            continue;
+        }
+        let path = file.to_str().ok_or("non-UTF8 path")?.replace('\\', "/");
+        add(path.as_bytes())?;
+        add(&fs::read(file).map_err(|e| format!("{path}: {e}"))?)?;
+    }
+    Ok(sha256::hex(&hash.finish()))
+}
+
+pub fn rust_links(file: &Path, text: &str) -> Result<Vec<(String, Link)>> {
+    let mut links = vec![];
+    if !text.contains("verifies") && !text.contains("// spec:") {
+        return Ok(links);
+    }
+    let items = rustlex::items(text).map_err(|e| format!("{}: {e:?}", file.display()))?;
+    for f in items.functions {
+        let mut ids = BTreeSet::new();
+        let mut test = false;
+        for span in f.attributes {
+            let attr = span.text(text).ok_or("invalid attribute span")?;
+            let tokens = rustlex::tokens(attr);
+            let words: Vec<_> = tokens
+                .iter()
+                .filter(|t| !t.kind.is_trivia())
+                .filter_map(|t| t.span.text(attr))
+                .collect();
+            let path = words
+                .iter()
+                .take_while(|w| !matches!(**w, "(" | "]"))
+                .copied()
+                .collect::<String>();
+            test |= path == "#[test" || path.ends_with("::test");
+            if path != "#[forgecheck::verifies" {
+                continue;
+            }
+            let raw = attr
+                .split_once('(')
+                .and_then(|(_, tail)| tail.rsplit_once(')'))
+                .ok_or("expected verifies(\"ID\")")?
+                .0;
+            for part in raw.trim().trim_end_matches(',').split(',') {
+                let id = part
+                    .trim()
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .filter(|s| forgecheck_core::valid_id(s))
+                    .ok_or_else(|| format!("invalid verifies annotation on {}", f.name))?;
+                if !ids.insert(id.to_owned()) {
+                    return Err(format!("duplicate link {id} on {}", f.name));
+                }
+            }
+        }
+        let before = text.get(..f.span.start).ok_or("invalid source span")?;
+        if test {
+            for line in before.trim_end_matches([' ', '\t']).lines().rev() {
+                let Some(comment) = line.trim().strip_prefix("//") else {
+                    break;
+                };
+                if let Some(rest) = comment.trim().strip_prefix("spec:")
+                    && !rest.trim().starts_with("none")
+                {
+                    ids.extend(rest.split(',').map(|s| s.trim().to_owned()));
+                }
+            }
+        }
+        if ids.is_empty() {
+            continue;
+        }
+        if !test {
+            return Err(format!(
+                "{}: {} needs a test attribute",
+                file.display(),
+                f.name
+            ));
+        }
+        let mut name = f.name.trim_start_matches("r#").to_string();
+        let mut parent = f.module;
+        while let Some(module) = parent.and_then(|m| items.modules.get(m)) {
+            name = format!("{}::{name}", module.name.trim_start_matches("r#"));
+            parent = module.parent;
+        }
+        let link = Link {
+            file: file.into(),
+            line: before.bytes().filter(|b| *b == b'\n').count() + 1,
+            name,
+        };
+        for id in ids {
+            links.push((id, link.clone()))
+        }
+    }
+    Ok(links)
+}
+
+impl Registry {
+    pub fn row_hash(&self, id: &str, row: &Requirement) -> Result<String> {
+        let input = format!("{}\0{id}\0{}", self.fingerprint, row.description);
+        Ok(sha256::hex(
+            &sha256::digest(input.as_bytes()).map_err(|_| "requirement too large")?,
+        ))
+    }
+
+    pub fn load() -> Result<Self> {
+        let mut files = vec![];
+        walk(Path::new("."), &mut files)?;
+        files.sort();
+        if !Path::new("requirements.toml").is_file() {
+            let requirements = super::legacy::load(&files)?;
+            if requirements.is_empty() {
+                return Err("no tested requirements".into());
+            }
+            return Ok(Self {
+                requirements,
+                fingerprint: fingerprint(&files)?,
+                files,
+            });
+        }
+        let mut requirements = read_registry()?;
+        for path in &files {
+            if !matches!(path.extension().and_then(|s| s.to_str()), Some("rs" | "py")) {
+                continue;
+            }
+            let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let links = if path.extension().is_some_and(|s| s == "rs") {
+                rust_links(path, &text)?
+            } else if text.contains("forgecheck.verifies") {
+                super::runner::python_links(path)?
+            } else {
+                continue;
+            };
+            for (id, link) in links {
+                let row = requirements.get_mut(&id).ok_or_else(|| {
+                    format!("{}:{} unknown requirement {id}", path.display(), link.line)
+                })?;
+                row.links.push(link);
+            }
+        }
+        Ok(Self {
+            requirements,
+            fingerprint: fingerprint(&files)?,
+            files,
+        })
+    }
+}

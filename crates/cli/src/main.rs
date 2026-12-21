@@ -1,19 +1,26 @@
 //! Shared checks for Rust workspaces.
 use std::{
     env, fs,
+    io::Write,
     path::Path,
     process::{Command, ExitCode},
 };
 use xtask::toml;
+mod analysis;
 mod deps;
+mod evidence;
+mod legacy;
 mod lint;
+mod registry;
+mod runner;
 
-const HELP: &str = "forgecheck [--root DIR] COMMAND
+const HELP: &str = "forgecheck [--root DIR] COMMAND [--json]
   spec check [--require-text] validate either supported registry format
   spec uncovered DOCUMENT   list uncovered sentences in a paged/line registry
   deps list | deps check    print or enforce the resolved dependency inventory
   lint [unsafe|os]          enforce configured Rust source policies
-  check --tier NAME         run a tier from forgecheck.toml
+  verify [ID] | explain ID | report | impact | next   [--json]
+  check [--tier NAME]         run a tier from forgecheck.toml
   provenance ARGS...        run the provenance scanner
   xtask ARGS...             run an extended workspace check";
 
@@ -21,6 +28,11 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
         Err(message) => {
+            if env::args().next_back().as_deref() == Some("--json")
+                && let Ok(quoted) = evidence::quote(&message)
+            {
+                println!(r#"{{"error":{quoted}}}"#);
+            }
             eprintln!("forgecheck: {message}");
             ExitCode::from(2)
         }
@@ -35,8 +47,47 @@ fn run() -> Result<ExitCode, String> {
         env::set_current_dir(&root).map_err(|e| format!("{root}: {e}"))?;
     }
     let args: Vec<_> = args.collect();
-    let words: Vec<_> = args.iter().map(String::as_str).collect();
+    let mut words: Vec<_> = args.iter().map(String::as_str).collect();
+    let json = words.last() == Some(&"--json");
+    if json {
+        words.pop();
+        let structured = matches!(
+            words.first(),
+            Some(&("verify" | "report" | "impact" | "next" | "explain"))
+        ) || (words == ["check"] && Path::new("requirements.toml").is_file());
+        if !structured {
+            let result = Command::new(env::current_exe().map_err(|e| e.to_string())?)
+                .args(&words)
+                .output()
+                .map_err(|e| e.to_string())?;
+            let code = result
+                .status
+                .code()
+                .and_then(|c| u8::try_from(c).ok())
+                .unwrap_or(2);
+            let stdout = evidence::quote(&String::from_utf8_lossy(&result.stdout))?;
+            let stderr = evidence::quote(&String::from_utf8_lossy(&result.stderr))?;
+            println!(r#"{{"exit_code":{code},"stdout":{stdout},"stderr":{stderr}}}"#);
+            return Ok(ExitCode::from(code));
+        }
+    }
     match words.as_slice() {
+        [cmd @ ("verify" | "report" | "impact" | "next")] => evidence::run(cmd, None, json),
+        [cmd @ ("verify" | "explain"), id] => evidence::run(cmd, Some(id), json),
+        ["check"] if Path::new("requirements.toml").is_file() => {
+            if Path::new("forgecheck.toml").is_file()
+                && config()?
+                    .table("tiers")
+                    .is_some_and(|t| t.get("fast").is_some())
+            {
+                let code = tier_check("fast", json)?;
+                if code != ExitCode::SUCCESS {
+                    return Err("fast quality tier failed".into());
+                }
+            }
+            evidence::run("verify", None, json)
+        }
+        ["check"] => tier_check("fast", false),
         ["load-child"] => Ok(ExitCode::from(xtask::load::child())),
         ["--help" | "-h"] => {
             println!("{HELP}");
@@ -51,7 +102,7 @@ fn run() -> Result<ExitCode, String> {
         ["lint", name @ ("unsafe" | "os")] => lint::run(Some(name)),
         ["deps", "list"] => deps::run(false),
         ["deps", "check"] => deps::run(true),
-        ["check", "--tier", tier] => tier_check(tier),
+        ["check", "--tier", tier] => tier_check(tier, false),
         ["xtask", ..] => Ok(ExitCode::from(xtask::run::run(
             args.get(1..).unwrap_or_default(),
         ))),
@@ -98,7 +149,7 @@ fn config() -> Result<toml::Table, String> {
     toml::parse(&text).map_err(|e| e.to_string())
 }
 
-fn tier_check(tier: &str) -> Result<ExitCode, String> {
+fn tier_check(tier: &str, capture: bool) -> Result<ExitCode, String> {
     let config = config()?;
     let steps = config
         .table("tiers")
@@ -123,10 +174,22 @@ fn tier_check(tier: &str) -> Result<ExitCode, String> {
         } else {
             Command::new(program)
         };
-        let status = command
-            .args(args)
-            .status()
-            .map_err(|e| format!("{program}: {e}"))?;
+        let status = if capture {
+            let result = command
+                .args(args)
+                .output()
+                .map_err(|e| format!("{program}: {e}"))?;
+            let mut log = std::io::stderr().lock();
+            log.write_all(&result.stdout)
+                .and_then(|_| log.write_all(&result.stderr))
+                .map_err(|e| e.to_string())?;
+            result.status
+        } else {
+            command
+                .args(args)
+                .status()
+                .map_err(|e| format!("{program}: {e}"))?
+        };
         if !status.success() {
             return Ok(ExitCode::FAILURE);
         }
