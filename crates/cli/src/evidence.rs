@@ -1,6 +1,7 @@
 //! Per-target evidence, published atomically after checking the source snapshot.
 use crate::{
     analysis,
+    impact::Index,
     registry::{Policy, Registry, Requirement, Result},
     runner::{self, Binary},
 };
@@ -65,10 +66,11 @@ fn measure(
     policy: &Policy,
     binaries: &[Binary],
     root: &Path,
-    dir: &Path,
+    index: Option<&Index>,
 ) -> Result<Record> {
     let mut status = Status::Verified;
     let mut details = vec![];
+    let mut observed_lines = analysis::Hits::new();
     let mut production = analysis::Hits::new();
     let mut functions = std::collections::BTreeSet::new();
     if row.links.is_empty() {
@@ -80,7 +82,9 @@ fn measure(
         let outcome = if link.file.extension().is_some_and(|e| e == "py") {
             runner::python_test(link)?
         } else if let Some((bin, name)) = runner::resolve(root, binaries, link) {
-            let raw = dir.join(format!("{}-{index}.profraw", std::process::id()));
+            let raw = root
+                .join("target/forgecheck")
+                .join(format!("{}-{index}.profraw", std::process::id()));
             if raw.exists() {
                 fs::remove_file(&raw).map_err(|e| e.to_string())?;
             }
@@ -89,6 +93,7 @@ fn measure(
             if policy.coverage && result == Status::Verified {
                 let observed = analysis::coverage(root, bin, &raw)?;
                 let reached = implementation_hits(&observed, registry, &mut functions)?;
+                observed_lines.extend(observed);
                 if reached.is_empty() {
                     details.push(format!("{location}: no implementation coverage"));
                     Status::Incomplete
@@ -148,6 +153,12 @@ fn measure(
         details.push(format!("verifier {program}: {}", outcome.label()));
         status = status.max(outcome);
     }
+    if status == Status::Verified
+        && let Some(index) = index
+        && let Some(scope) = index.capture(id, row, &observed_lines)?
+    {
+        details.insert(0, scope);
+    }
     Ok(Record { status, details })
 }
 
@@ -193,8 +204,49 @@ fn read(path: &Path, hash: &str) -> Result<Record> {
     };
     Ok(Record {
         status,
-        details: lines.map(String::from).collect(),
+        details: lines
+            .filter(|s| !s.starts_with("scope "))
+            .map(String::from)
+            .collect(),
     })
+}
+
+fn needs_run(
+    path: &Path,
+    hash: &str,
+    index: Option<&Index>,
+    id: &str,
+    row: &Requirement,
+    previous: &str,
+    target: &str,
+) -> Result<bool> {
+    let text = match fs::read_to_string(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut lines = text.lines();
+    let exact = lines.next() == Some(hash);
+    if lines.next() != Some("verified") {
+        return Ok(true);
+    }
+    if !exact && !index.is_some_and(|i| lines.clone().next().is_some_and(|s| i.matches(id, row, s)))
+    {
+        return Ok(true);
+    }
+    Ok(lost_overlap(previous, target, lines))
+}
+
+fn lost_overlap<'a>(previous: &str, target: &str, details: impl Iterator<Item = &'a str>) -> bool {
+    let prefix = format!("{target} function ");
+    let prior: std::collections::BTreeSet<_> = previous
+        .lines()
+        .filter_map(|s| s.strip_prefix(&prefix))
+        .collect();
+    !prior.is_empty()
+        && !details
+            .filter_map(|s| s.strip_prefix("function "))
+            .any(|name| prior.contains(name))
 }
 
 pub fn quote(s: &str) -> Result<String> {
@@ -204,6 +256,8 @@ pub fn quote(s: &str) -> Result<String> {
 }
 
 pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode> {
+    let selective = action == "selective";
+    let action = if selective { "verify" } else { action };
     if action == "verify" && Path::new("Cargo.toml").is_file() && !Path::new("Cargo.lock").exists()
     {
         runner::output(Command::new("cargo").arg("generate-lockfile"))?;
@@ -242,11 +296,47 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
     } else {
         policy.targets.clone()
     };
-    let selected_rows: Vec<_> = registry
-        .requirements
-        .iter()
-        .filter(|(id, _)| selected.is_none_or(|s| s == *id))
-        .collect();
+    let index =
+        (policy.coverage && policy.independent.is_empty() && matches!(action, "verify" | "impact"))
+            .then(|| Index::build(&registry.files))
+            .transpose()?;
+    let mut selected_rows = Vec::new();
+    for (id, row) in &registry.requirements {
+        if selected.is_some_and(|s| s != id) {
+            continue;
+        }
+        if selective || action == "impact" {
+            let hash = registry.row_hash(id, row)?;
+            let baseline = record_path(&dir, "previously-verified", id);
+            let previous = if policy.ratchet && baseline.exists() {
+                fs::read_to_string(baseline).map_err(|e| e.to_string())?
+            } else {
+                String::new()
+            };
+            let mut needed = false;
+            for target in &targets {
+                if selective && target != &host {
+                    continue;
+                }
+                if needs_run(
+                    &record_path(&dir, target, id),
+                    &hash,
+                    index.as_ref(),
+                    id,
+                    row,
+                    &previous,
+                    target,
+                )? {
+                    needed = true;
+                    break;
+                }
+            }
+            if !needed {
+                continue;
+            }
+        }
+        selected_rows.push((id, row));
+    }
     if action == "verify" {
         runner::ensure_dir(&dir)?;
         for (id, row) in &selected_rows {
@@ -275,7 +365,15 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
         };
         let mut pending = Vec::new();
         for (id, row) in &selected_rows {
-            let record = measure(id, row, &registry, &policy, &binaries, &root, &dir)?;
+            let record = measure(
+                id,
+                row,
+                &registry,
+                &policy,
+                &binaries,
+                &root,
+                index.as_ref(),
+            )?;
             pending.push((
                 record_path(&dir, &host, id),
                 registry.row_hash(id, row)?,
@@ -303,7 +401,6 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
     for (id, row) in selected_rows {
         let mut details = vec![];
         let mut status = Status::Verified;
-        let mut stale = false;
         let hash = registry.row_hash(id, row)?;
         let baseline = record_path(&dir, "previously-verified", id);
         let mut baseline_lines = vec![id.to_string()];
@@ -315,30 +412,21 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
         for target in &targets {
             let mut record = read(&record_path(&dir, target, id), &hash)?;
             if policy.ratchet && record.status == Status::Verified {
-                let prefix = format!("{target} function ");
-                let prior: std::collections::BTreeSet<_> = previous
-                    .lines()
-                    .filter(|s| s.starts_with(&prefix))
-                    .collect();
-                let current: Vec<_> = record
-                    .details
-                    .iter()
-                    .filter(|s| s.starts_with("function "))
-                    .map(|s| format!("{target} {s}"))
-                    .collect();
-                if !prior.is_empty() && !current.iter().any(|name| prior.contains(name.as_str())) {
+                if lost_overlap(&previous, target, record.details.iter().map(String::as_str)) {
                     record.status = Status::Incomplete;
                     details.push(format!(
                         "{target}: no overlap with previously verified functions"
                     ));
                 }
-                baseline_lines.extend(current);
+                baseline_lines.extend(
+                    record
+                        .details
+                        .iter()
+                        .filter(|s| s.starts_with("function "))
+                        .map(|s| format!("{target} {s}")),
+                );
             }
             status = status.max(record.status);
-            stale |= record
-                .details
-                .iter()
-                .any(|s| s == "stale evidence" || s == "not run");
             details.push(format!("{target}: {}", record.status.label()));
             details.extend(record.details);
         }
@@ -358,7 +446,7 @@ pub fn run(action: &str, selected: Option<&str>, json: bool) -> Result<ExitCode>
             }
         }
         overall = overall.max(status);
-        if (action == "impact" && !stale) || (action == "next" && status == Status::Verified) {
+        if action == "next" && status == Status::Verified {
             continue;
         }
         if json {

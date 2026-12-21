@@ -51,9 +51,10 @@ Python users can add `adapters/python` to their import path and apply `@forgeche
 |---|---|
 | `check` | Run the configured fast tier and verify all rows in requirements.toml when present. Explicit tiers run only their listed commands. |
 | `verify [ID]` | Rerun a single requirement or every requirement. |
+| `verify --impacted` | Rerun likely affected, missing, incomplete or failing rows on this host. |
 | `explain ID` | Show saved evidence including observed source lines. |
 | `report` | Summarize all current results. |
-| `impact` | List rows with missing or stale results. |
+| `impact` | Preview likely reruns across all configured targets. |
 | `next` | Show the first incomplete or failing row in ID order. |
 
 Append `--json` for machine output. Requirement commands return an array. Other checks return an object with the exit code and captured streams. Verification exits 0 when all required evidence passes, 1 for failed or incomplete evidence, and 2 for setup or input errors. A failed test outranks missing evidence. Ignored, disabled, ambiguous and unlinked tests leave a requirement incomplete.
@@ -101,6 +102,16 @@ prevent_regression = true
 
 A workspace fingerprint invalidates results conservatively when project files change. The native registry tracks each ID and description individually, so editing only a source locator preserves execution results. Build output, Git metadata, common virtual environments and caches are excluded. External dependencies outside the checkout, runner configuration outside the repository and remote services can change independently. Rerun verification after environmental changes.
 
+### Picking tests after a change
+
+Enable `coverage = true` under `[verification]` and run `forgecheck verify` once. After editing code, use `forgecheck impact` to preview the requirements and `forgecheck verify --impacted` for a local feedback run. Append `--json` to either command. An empty selection prints `[]` in JSON mode and runs no tests.
+
+For each verified Rust requirement and target, Forgecheck fingerprints the linked test bodies and whole functions reached by LLVM coverage, including helpers. Editing a shared function selects every requirement that reached it. Editing another body in the same file can leave those requirements out, even when line numbers shift. Each record retains its own starting point across partial runs.
+
+Changes outside function bodies, including signatures, imports, build scripts, configuration and dependency files, trigger broad reverification. Missing, failing and incomplete records are retried. Without usable coverage, with Python links or with an independent verifier, workspace changes trigger the full fallback for those rows.
+
+Treat this as a local estimate. Compile-time dependencies, generated code and unobserved execution paths can escape coverage. Skipping a row leaves its evidence untouched, so `report`, `explain` and `next` can still show stale results even when `impact` is empty. Use full `verify` or the default `check` for a release gate.
+
 ### Reading mutation results
 
 Each supported site gets one replacement. Comparisons move the equality boundary or invert equality. Logical operators swap `&&` and `||`, and unary `!` is removed. Arithmetic, bitwise and shift operators also change, for example `+` to `-`, `&` to `|` and `<<` to `>>`. Forgecheck parses expressions and preserves operand grouping. It skips macro arguments, types and patterns.
@@ -136,7 +147,7 @@ only = ["crates/codec"]
 deny = ["fs", "process"]
 ```
 
-The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root` and `tier`. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.5.0` or pin a commit. The runner needs read access to this private repository.
+The example profiles in `examples/` show how to combine these checks with project-local commands. The composite GitHub Action accepts `root` and `tier`. Check out the trusted repository and install Rust with rustfmt and Clippy before running `danplischke/forgecheck@v0.6.0` or pin a commit. The runner needs read access to this private repository.
 
 ## Rust policy
 

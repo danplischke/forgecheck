@@ -191,7 +191,14 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-pub fn fingerprint(files: &[PathBuf]) -> Result<String> {
+fn fingerprint(files: &[PathBuf]) -> Result<String> {
+    fingerprint_with(files, |_, data| Ok(data))
+}
+
+pub fn fingerprint_with(
+    files: &[PathBuf],
+    mut contents: impl FnMut(&Path, Vec<u8>) -> Result<Vec<u8>>,
+) -> Result<String> {
     let mut hash = sha256::Hasher::new();
     let mut add = |bytes: &[u8]| -> Result<()> {
         hash.update(&(bytes.len() as u64).to_le_bytes())
@@ -205,7 +212,8 @@ pub fn fingerprint(files: &[PathBuf]) -> Result<String> {
         }
         let path = file.to_str().ok_or("non-UTF8 path")?.replace('\\', "/");
         add(path.as_bytes())?;
-        add(&fs::read(file).map_err(|e| format!("{path}: {e}"))?)?;
+        let data = fs::read(file).map_err(|e| format!("{path}: {e}"))?;
+        add(&contents(file, data)?)?;
     }
     Ok(sha256::hex(&hash.finish()))
 }

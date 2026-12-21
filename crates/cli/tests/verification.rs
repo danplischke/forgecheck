@@ -129,6 +129,8 @@ fn python_results_and_matrix() {
         ),
     );
     assert!(p.run(&["check"], 1).contains("missing-host: incomplete"));
+    assert!(p.run(&["impact"], 0).contains("missing-host: incomplete"));
+    assert_eq!(p.run(&["verify", "--impacted", "--json"], 0).trim(), "[]");
     p.write("test_range.py","import forgecheck, unittest\nclass Case(unittest.TestCase):\n    @forgecheck.verifies('R1')\n    def test_range(self):\n        self.fail()\n");
     assert!(p.run(&["verify", "R1"], 1).contains("failed"));
 }
@@ -218,6 +220,7 @@ fn unrelated_code_cannot_replace_observed_range_evidence() {
         "{report}"
     );
     assert!(p.run(&["report"], 1).contains("BOUNDARY  incomplete"));
+    assert!(p.run(&["impact"], 0).contains("BOUNDARY  incomplete"));
     p.write("src/lib.rs", FIXTURE);
     p.run(&["verify", "BOUNDARY"], 0);
 }
@@ -313,6 +316,108 @@ mod tests {
         result.contains("R1  incomplete")
             && result.contains("1 inconclusive")
             && !result.contains("survived"),
+        "{result}"
+    );
+}
+
+const SPLIT: &str = r#"pub fn positive(a:i32) -> bool {
+    shared(a) > 0
+}
+pub fn even(b:i32) -> bool {
+    shared(b) % 2 == 0
+}
+fn shared(n:i32)->i32 { n }
+#[cfg(test)]
+mod tests {
+    // spec: R1
+    #[test]
+    fn first(){assert!(super::positive(2));}
+    // spec: R2
+    #[test]
+    fn second(){assert!(super::even(4));}
+}"#;
+
+const PAIR: &str = "[[requirement]]\nid='R1'\ndescription='positive'\n[[requirement]]\nid='R2'\ndescription='even'\n";
+
+fn split(name: &str) -> Project {
+    let p = Project::new(name);
+    p.rust();
+    p.write("src/lib.rs", SPLIT);
+    p.write("requirements.toml", PAIR);
+    p
+}
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn impact_selects_covered_functions_and_keeps_skipped_records_stale() {
+    let p = split("impact");
+    p.write(
+        "forgecheck.toml",
+        "[verification]\ncoverage=true\n[policy]\nprevent_regression=true\n",
+    );
+    let first = p.run(&["verify", "--impacted"], 0);
+    assert!(
+        first.contains("R1  verified") && first.contains("R2  verified"),
+        "{first}"
+    );
+    assert_eq!(p.run(&["verify", "--impacted", "--json"], 0).trim(), "[]");
+    let changed = SPLIT.replace("shared(a) > 0", "let value = shared(a);\n    value >= 1");
+    p.write("src/lib.rs", &changed);
+    let impact = p.run(&["impact"], 0);
+    assert!(
+        impact.contains("R1  incomplete") && !impact.contains("R2 "),
+        "{impact}"
+    );
+    let result = p.run(&["verify", "--impacted"], 0);
+    assert!(
+        result.contains("R1  verified") && !result.contains("R2 "),
+        "{result}"
+    );
+    assert_eq!(p.run(&["impact", "--json"], 0).trim(), "[]");
+    assert!(p.run(&["report"], 1).contains("R2  incomplete"));
+    p.write("src/lib.rs", &changed.replace("even(4)", "even(3)"));
+    let result = p.run(&["verify", "--impacted"], 1);
+    assert!(
+        result.contains("R2  failed") && !result.contains("R1 "),
+        "{result}"
+    );
+    assert!(p.run(&["impact"], 0).contains("R2  failed"));
+    p.write("src/lib.rs", &changed);
+    p.run(&["verify"], 0);
+    p.write("src/lib.rs", &changed.replace("{ n }", "{ n + 0 }"));
+    let shared = p.run(&["impact"], 0);
+    assert!(
+        shared.contains("R1  incomplete") && shared.contains("R2  incomplete"),
+        "{shared}"
+    );
+    p.write("src/lib.rs", &changed);
+    p.write(
+        "requirements.toml",
+        &PAIR.replace("positive", "greater than zero"),
+    );
+    let desc = p.run(&["impact"], 0);
+    assert!(
+        desc.contains("R1  incomplete") && !desc.contains("R2 "),
+        "{desc}"
+    );
+    p.write("requirements.toml", PAIR);
+    p.write("other.txt", "build input");
+    let global = p.run(&["impact"], 0);
+    assert!(
+        global.contains("R1  incomplete") && global.contains("R2  incomplete"),
+        "{global}"
+    );
+}
+
+#[test]
+fn selective_verification_without_coverage_is_conservative() {
+    let p = split("no-coverage");
+    p.run(&["verify"], 0);
+    assert_eq!(p.run(&["impact", "--json"], 0).trim(), "[]");
+    p.write("src/lib.rs", &SPLIT.replace("even(4)", "even(6)"));
+    let result = p.run(&["verify", "--impacted"], 0);
+    assert!(
+        result.contains("R1  verified") && result.contains("R2  verified"),
         "{result}"
     );
 }

@@ -9,6 +9,7 @@ use xtask::toml;
 mod analysis;
 mod deps;
 mod evidence;
+mod impact;
 mod legacy;
 mod lint;
 mod registry;
@@ -19,7 +20,7 @@ const HELP: &str = "forgecheck [--root DIR] COMMAND [--json]
   spec uncovered DOCUMENT   list uncovered sentences in a paged/line registry
   deps list | deps check    print or enforce the resolved dependency inventory
   lint [unsafe|os]          enforce configured Rust source policies
-  verify [ID] | explain ID | report | impact | next   [--json]
+  verify [ID | --impacted] | explain ID | report | impact | next   [--json]
   check [--tier NAME]         run a tier from forgecheck.toml
   provenance ARGS...        run the provenance scanner
   xtask ARGS...             run an extended workspace check";
@@ -73,6 +74,7 @@ fn run() -> Result<ExitCode, String> {
     }
     match words.as_slice() {
         [cmd @ ("verify" | "report" | "impact" | "next")] => evidence::run(cmd, None, json),
+        ["verify", "--impacted"] => evidence::run("selective", None, json),
         [cmd @ ("verify" | "explain"), id] => evidence::run(cmd, Some(id), json),
         ["check"] if Path::new("requirements.toml").is_file() => {
             if Path::new("forgecheck.toml").is_file()
