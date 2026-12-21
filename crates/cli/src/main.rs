@@ -26,15 +26,18 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
         Err(message) => {
-            if env::args().next_back().as_deref() == Some("--json")
-                && let Ok(quoted) = render::quote(&message)
-            {
-                println!(r#"{{"error":{quoted}}}"#);
-            }
-            eprintln!("forgecheck: {message}");
+            let json = env::args().next_back().as_deref() == Some("--json");
+            print_error(&message, json);
             ExitCode::from(2)
         }
     }
+}
+
+fn print_error(message: &str, json: bool) {
+    if json && let Ok(quoted) = render::quote(message) {
+        println!(r#"{{"error":{quoted}}}"#);
+    }
+    eprintln!("forgecheck: {message}");
 }
 
 fn run() -> Result<ExitCode, String> {
@@ -93,7 +96,8 @@ fn run() -> Result<ExitCode, String> {
             {
                 let code = tier_check("fast", json)?;
                 if code != ExitCode::SUCCESS {
-                    return Err("fast quality tier failed".into());
+                    print_error("fast quality tier failed", json);
+                    return Ok(code);
                 }
             }
             render::run(Request::Verify(None), json)
@@ -161,7 +165,20 @@ fn spec(args: &[&str]) -> Result<ExitCode, String> {
     Ok(ExitCode::from(out.code))
 }
 
+/// The tiers that led to this process, one `root<TAB>tier` per line.
+const ACTIVE_TIERS: &str = "FORGECHECK_ACTIVE_TIERS";
+
 fn tier_check(tier: &str, capture: bool) -> Result<ExitCode, String> {
+    // Arguments alone cannot show a cycle: a step may pass --root, or reach
+    // Forgecheck through a script or another project.
+    let root = env::current_dir().map_err(|e| e.to_string())?;
+    let entry = format!("{}\t{tier}", root.display());
+    let mut active = env::var(ACTIVE_TIERS).unwrap_or_default();
+    if active.lines().any(|line| line == entry) {
+        return Err(format!("recursive tier {tier}"));
+    }
+    active.push_str(&entry);
+    active.push('\n');
     let config = config()?;
     let steps = config
         .table("tiers")
@@ -186,6 +203,7 @@ fn tier_check(tier: &str, capture: bool) -> Result<ExitCode, String> {
         } else {
             Command::new(program)
         };
+        command.env(ACTIVE_TIERS, &active);
         let status = if capture {
             let result = command
                 .args(args)

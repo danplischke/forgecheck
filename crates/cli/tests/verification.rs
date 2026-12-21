@@ -995,3 +995,46 @@ fn coverage_and_mutation_keep_configured_compiler_flags() {
     );
     assert!(p.run(&["verify"], 1).contains("settings: failed"));
 }
+
+#[test]
+fn a_failed_tier_is_a_failed_gate_with_or_without_requirements() {
+    let p = Project::new("tier-exit");
+    p.rust();
+    p.write("src/lib.rs", RUST);
+    p.write(
+        "forgecheck.toml",
+        "[tiers]\nfast=[['forgecheck','spec','check']]\n",
+    );
+    let result = p.run(&["check", "--json"], 1);
+    assert_eq!(result.trim(), r#"{"error":"fast quality tier failed"}"#);
+    p.run(&["check"], 1);
+    p.run(&["check", "--tier", "fast"], 1);
+    // A tier that cannot start remains an execution error.
+    p.write(
+        "forgecheck.toml",
+        "[tiers]\nfast=[['fc-missing-program']]\n",
+    );
+    p.run(&["check"], 2);
+}
+
+#[test]
+fn a_tier_cannot_reenter_itself_but_can_check_another_project() {
+    let p = Project::new("tier-loop");
+    p.write(
+        "forgecheck.toml",
+        "[tiers]\nfast=[['forgecheck','--root','.','check','--tier','fast']]\nouter=[['forgecheck','--root','nested','check','--tier','outer']]\n",
+    );
+    p.run(&["check", "--tier", "fast"], 1);
+    fs::create_dir(p.0.join("nested")).unwrap();
+    p.write(
+        "nested/forgecheck.toml",
+        "[tiers]\nouter=[['forgecheck','--version']]\n",
+    );
+    p.run(&["check", "--tier", "outer"], 0);
+    // The cycle can also pass through a second project.
+    p.write(
+        "nested/forgecheck.toml",
+        "[tiers]\nouter=[['forgecheck','--root','..','check','--tier','outer']]\n",
+    );
+    p.run(&["check", "--tier", "outer"], 1);
+}
