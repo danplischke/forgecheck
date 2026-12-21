@@ -224,7 +224,7 @@ impl Score {
     }
 }
 
-fn rust_links(links: &[Link]) -> impl Iterator<Item = &Link> {
+pub fn rust_links(links: &[Link]) -> impl Iterator<Item = &Link> {
     links
         .iter()
         .filter(|l| l.file.extension().is_some_and(|e| e == "rs"))

@@ -1038,3 +1038,43 @@ fn a_tier_cannot_reenter_itself_but_can_check_another_project() {
     );
     p.run(&["check", "--tier", "outer"], 1);
 }
+
+#[test]
+fn python_requirements_do_not_need_rust_measurements() {
+    let p = Project::new("python-coverage");
+    p.write(
+        "forgecheck.toml",
+        "[verification]\nmutation=true\n[policy]\nprevent_regression=true\n",
+    );
+    let test = "import forgecheck\ndef add(a, b): return a + b\n@forgecheck.verifies('R1')\ndef test_add():\n    assert add(1, 2) == 3\n";
+    p.write("test_add.py", test);
+    let report = p.run(&["verify"], 0);
+    assert!(
+        report.contains("coverage and mutation do not measure Python tests"),
+        "{report}"
+    );
+    p.run(&["report"], 0);
+    p.write("test_add.py", &test.replace("== 3", "== 4"));
+    p.run(&["verify"], 1);
+    p.write("test_add.py", "");
+    assert!(p.run(&["verify"], 1).contains("no linked tests"));
+}
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn mixed_requirements_still_need_rust_measurements() {
+    let p = module_user("mixed", "code");
+    p.write("src/code.rs", MODULE);
+    p.write(
+        "test_mixed.py",
+        "import forgecheck\n@forgecheck.verifies('R1')\ndef test_mixed():\n    assert min(1, 2) == 1\n",
+    );
+    p.write("forgecheck.toml", "[verification]\nmutation=true\n");
+    assert!(p.run(&["verify"], 0).contains("1/1 detected"));
+    let source = fs::read_to_string(p.0.join("src/lib.rs")).unwrap();
+    p.write(
+        "src/lib.rs",
+        &source.replace("assert!(!code::over(1));", ""),
+    );
+    assert!(p.run(&["verify"], 1).contains("survived"));
+}
