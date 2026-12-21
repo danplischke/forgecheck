@@ -1,5 +1,6 @@
 //! File inventory shared by lint rules and workspace gates.
 use crate::error::{Finding, XtaskError};
+use forgecheck_syntax::files;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -84,8 +85,8 @@ pub fn names_in(directory: &Path) -> Result<Vec<(String, std::fs::FileType)>, Xt
 
 /// Adds the files below `root/directory` to `facts`. `content` says for a
 /// path whether its bytes are read; `deep` whether directories are entered.
-/// Symbolic links are not followed and not listed; a directory `target` is
-/// not entered.
+/// Symbolic links are followed; build output is not entered
+/// ([`forgecheck_syntax::files`]).
 pub fn gather(
     facts: &mut Facts,
     root: &Path,
@@ -97,11 +98,12 @@ pub fn gather(
     while let Some(current) = pending.pop() {
         for (name, kind) in names_in(&root.join(&current))? {
             let path = format!("{current}/{name}");
-            if kind.is_dir() {
-                if deep && name != "target" {
+            let entry = files::classify(root, &root.join(&path), kind).map_err(environment)?;
+            if entry == files::Entry::Directory {
+                if deep {
                     pending.push(path);
                 }
-            } else if kind.is_file() {
+            } else if entry == files::Entry::File {
                 let bytes = if content(&path) {
                     let full = root.join(&path);
                     std::fs::read(&full)

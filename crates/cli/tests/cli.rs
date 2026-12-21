@@ -179,3 +179,39 @@ fn default_build_excludes_historical_tools() {
         }
     }
 }
+
+#[test]
+fn unsafe_code_cannot_hide_in_a_target_module_or_symlink() {
+    let base = std::env::temp_dir().join(format!("forgecheck-hidden-{}", std::process::id()));
+    let root = base.join("root");
+    fs::create_dir_all(root.join("src/target")).unwrap();
+    fs::create_dir_all(root.join("crates/x/target")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname=\"hidden\"\nversion=\"0.1.0\"",
+    )
+    .unwrap();
+    fs::write(
+        root.join("forgecheck.toml"),
+        "[lint.unsafe]\nmode=\"source\"\nallow=[]",
+    )
+    .unwrap();
+    fs::write(root.join("src/lib.rs"), "").unwrap();
+    let code = "pub fn f(){ unsafe {} }";
+    // Real build output stays out of the scan.
+    fs::write(root.join("crates/x/target/CACHEDIR.TAG"), "").unwrap();
+    fs::write(root.join("crates/x/target/generated.rs"), code).unwrap();
+    assert_eq!(check(&root, &["lint"]), 0);
+    let module = root.join("src/target/mod.rs");
+    fs::write(&module, code).unwrap();
+    assert_eq!(check(&root, &["lint"]), 1);
+    fs::write(&module, "").unwrap();
+    assert_eq!(check(&root, &["lint"]), 0);
+    #[cfg(unix)]
+    {
+        fs::write(base.join("outside.rs"), code).unwrap();
+        std::os::unix::fs::symlink(base.join("outside.rs"), root.join("src/linked.rs")).unwrap();
+        assert_eq!(check(&root, &["lint"]), 1);
+    }
+    fs::remove_dir_all(base).unwrap();
+}

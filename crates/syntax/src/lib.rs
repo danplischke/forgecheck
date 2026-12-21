@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
-//! Shared manifest and Rust expression parsing for Forgecheck.
+//! Shared manifest, Rust expression and source file rules for Forgecheck.
 pub mod expr;
+pub mod files;
 pub mod toml;
 use testkit::rustlex::{self, Token, TokenKind};
 

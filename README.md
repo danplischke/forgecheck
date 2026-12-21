@@ -130,7 +130,7 @@ With coverage enabled, every linked Rust test must reach implementation code. Wi
 
 ## Optional evidence
 
-Execution alone is the default. Add only the checks you need to `forgecheck.toml`.
+Execution alone is the default. Add only the checks you need to `forgecheck.toml`. Unknown sections are errors, and so is a `verifier` without an `independent` setting.
 
 ```toml
 [verification]
@@ -152,7 +152,7 @@ prevent_regression = true
 - Run verification natively on each listed target. Each run writes records to `target/forgecheck/<host>/`. Assemble those directories from trusted runs in the same checkout before reporting. A missing target leaves verification incomplete. For Python-only projects the host key is architecture-OS. Records are local files and have no signatures.
 - The regression policy remembers verified IDs in `target/forgecheck/previously-verified`. Preserve this directory between CI runs. A report fails when an established result is lost. Removing an established requirement requires an explicit baseline update.
 
-A workspace fingerprint invalidates results conservatively when project files change. The native registry tracks each ID and description individually, so editing only a source locator preserves execution results. Build output, Git metadata, common virtual environments and caches are excluded. External dependencies outside the checkout, runner configuration outside the repository and remote services can change independently. Rerun verification after environmental changes.
+A workspace fingerprint invalidates results conservatively when project files change. The native registry tracks each ID and description individually, so editing only a source locator preserves execution results. Build output, Git metadata, common virtual environments and caches are excluded. A nested directory named `target` or `venv` is excluded only if it holds the markers of real build output or a virtual environment, since both are valid module names. Files behind symbolic links are tracked by content, but linked tests must be in regular files. Links into build output are excluded, and a link to a directory that contains the workspace is an error. External dependencies outside the checkout, runner configuration outside the repository and remote services can change independently. Rerun verification after environmental changes.
 
 ### Picking tests after a change
 
@@ -211,7 +211,7 @@ Run `forgecheck lint` for all configured rules or select `lint unsafe` or `lint 
 - OS `modules` reports explicit standard library module paths and imports, including grouped imports, in Rust source and tests. Omit `only` to check every discovered crate. Use `exempt` to skip specified crates.
 - OS `strict` enforces no_std confinement outside tools and exempt crates, along with checks on test clocks and blocking operations. It assumes the workspace layout in the strict profile.
 
-These checks use Rust tokens. Macros, generated code and re-exports can obscure the eventual call target. Keep compiler lints and runtime tests in your tiers.
+These checks use Rust tokens. They follow symbolic links and skip build output by the same rules as verification. Macros, generated code and re-exports can obscure the eventual call target. Keep compiler lints and runtime tests in your tiers.
 
 ## Specification evidence
 

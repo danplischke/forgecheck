@@ -1,5 +1,8 @@
 //! Registry parsing, source inventory, and conservative cache invalidation.
-use forgecheck_syntax::toml::{self, Table, Value};
+use forgecheck_syntax::{
+    files::{self, Entry},
+    toml::{self, Table, Value},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -112,6 +115,11 @@ impl Policy {
                         "independent verification requires verifier = [program, ...]".into(),
                     );
                 }
+            } else if t.get("verifier").is_some() && t.get("independent").is_none() {
+                return Err(
+                    "verification.verifier only runs with independent = true (set it to false to keep the verifier off)"
+                        .into(),
+                );
             }
         }
         if let Some(t) = config.table("platforms") {
@@ -182,29 +190,42 @@ fn read_registry() -> Result<BTreeMap<String, Requirement>> {
     Ok(result)
 }
 
-fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+/// Collect every workspace file. `linked` receives those reached through a
+/// symbolic link.
+fn walk(
+    dir: &Path,
+    through_link: bool,
+    files: &mut Vec<PathBuf>,
+    linked: &mut BTreeSet<PathBuf>,
+) -> Result<()> {
     for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
         let kind = entry.file_type().map_err(|e| e.to_string())?;
-        if kind.is_dir() {
-            if !matches!(
-                entry.file_name().to_str(),
-                Some(
-                    ".git"
-                        | "target"
-                        | ".venv"
-                        | "venv"
-                        | "__pycache__"
-                        | "node_modules"
-                        | ".pytest_cache"
-                        | ".forgecheck"
-                )
-            ) {
-                walk(&path, files)?
+        let through_link = through_link || kind.is_symlink();
+        match files::classify(Path::new("."), &path, kind)? {
+            Entry::Directory => {
+                let ignored = match entry.file_name().to_str() {
+                    // Also a valid module name.
+                    Some("venv") => path.join("pyvenv.cfg").is_file(),
+                    Some(
+                        ".git" | ".venv" | "__pycache__" | "node_modules" | ".pytest_cache"
+                        | ".forgecheck",
+                    ) => true,
+                    _ => false,
+                };
+                if !ignored {
+                    walk(&path, through_link, files, linked)?;
+                }
             }
-        } else if kind.is_file() {
-            files.push(path.strip_prefix(".").unwrap_or(&path).to_path_buf());
+            Entry::File => {
+                let path = path.strip_prefix(".").unwrap_or(&path).to_path_buf();
+                if through_link {
+                    linked.insert(path.clone());
+                }
+                files.push(path);
+            }
+            Entry::Skip => {}
         }
     }
     Ok(())
@@ -354,7 +375,8 @@ impl Registry {
 
     pub fn load() -> Result<Self> {
         let mut files = vec![];
-        walk(Path::new("."), &mut files)?;
+        let mut linked = BTreeSet::new();
+        walk(Path::new("."), false, &mut files, &mut linked)?;
         files.sort();
         let (mut requirements, format) = if Path::new("requirements.toml").is_file() {
             (read_registry()?, Format::Native)
@@ -368,6 +390,16 @@ impl Registry {
         // Discover links from the same source bytes used in the snapshot.
         // Numbered registries have their own range-aware citation scanner.
         let fingerprint = fingerprint_with(&files, |path, data| {
+            // Track the contents behind a symbolic link, but take test links
+            // from regular files so an alias is not a second test.
+            if linked.contains(path) {
+                if path.extension().is_some_and(|e| e == "rs")
+                    && let Ok(text) = std::str::from_utf8(&data)
+                {
+                    super::context::discover(text, &mut environment);
+                }
+                return Ok(data);
+            }
             let links = match path.extension().and_then(|e| e.to_str()) {
                 Some("rs") => {
                     let text = std::str::from_utf8(&data)
