@@ -934,7 +934,9 @@ pub fn plain(a: u32) -> bool {{
     let report = p.run(&["verify"], 1);
     assert!(report.contains("DEEP  incomplete"), "{report}");
     assert!(
-        report.contains("not mutated src/lib.rs:2 deep:"),
+        report
+            .replace('\\', "/")
+            .contains("not mutated src/lib.rs:2 deep:"),
         "{report}"
     );
     assert!(report.contains("PLAIN  verified"), "{report}");
@@ -994,4 +996,144 @@ fn coverage_and_mutation_keep_configured_compiler_flags() {
         "[build]\nrustflags=['--cfg','special']\n[target.'cfg(all())']\nrustflags=['--cfg','other']\n[env]\nFC_CONFIGURED='yes'\n",
     );
     assert!(p.run(&["verify"], 1).contains("settings: failed"));
+}
+
+#[test]
+fn a_failed_tier_is_a_failed_gate_with_or_without_requirements() {
+    let p = Project::new("tier-exit");
+    p.rust();
+    p.write("src/lib.rs", RUST);
+    p.write(
+        "forgecheck.toml",
+        "[tiers]\nfast=[['forgecheck','spec','check']]\n",
+    );
+    let result = p.run(&["check", "--json"], 1);
+    assert_eq!(result.trim(), r#"{"error":"fast quality tier failed"}"#);
+    p.run(&["check"], 1);
+    p.run(&["check", "--tier", "fast"], 1);
+    // A tier that cannot start remains an execution error.
+    p.write(
+        "forgecheck.toml",
+        "[tiers]\nfast=[['fc-missing-program']]\n",
+    );
+    p.run(&["check"], 2);
+}
+
+#[test]
+fn a_tier_cannot_reenter_itself_but_can_check_another_project() {
+    let p = Project::new("tier-loop");
+    p.write(
+        "forgecheck.toml",
+        "[tiers]\nfast=[['forgecheck','--root','.','check','--tier','fast']]\nouter=[['forgecheck','--root','nested','check','--tier','outer']]\n",
+    );
+    p.run(&["check", "--tier", "fast"], 1);
+    fs::create_dir(p.0.join("nested")).unwrap();
+    p.write(
+        "nested/forgecheck.toml",
+        "[tiers]\nouter=[['forgecheck','--version']]\n",
+    );
+    p.run(&["check", "--tier", "outer"], 0);
+    // The cycle can also pass through a second project.
+    p.write(
+        "nested/forgecheck.toml",
+        "[tiers]\nouter=[['forgecheck','--root','..','check','--tier','outer']]\n",
+    );
+    p.run(&["check", "--tier", "outer"], 1);
+}
+
+#[test]
+fn python_requirements_do_not_need_rust_measurements() {
+    let p = Project::new("python-coverage");
+    p.write(
+        "forgecheck.toml",
+        "[verification]\nmutation=true\n[policy]\nprevent_regression=true\n",
+    );
+    let test = "import forgecheck\ndef add(a, b): return a + b\n@forgecheck.verifies('R1')\ndef test_add():\n    assert add(1, 2) == 3\n";
+    p.write("test_add.py", test);
+    let report = p.run(&["verify"], 0);
+    assert!(
+        report.contains("coverage and mutation do not measure Python tests"),
+        "{report}"
+    );
+    p.run(&["report"], 0);
+    p.write("test_add.py", &test.replace("== 3", "== 4"));
+    p.run(&["verify"], 1);
+    p.write("test_add.py", "");
+    assert!(p.run(&["verify"], 1).contains("no linked tests"));
+}
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn mixed_requirements_still_need_rust_measurements() {
+    let p = module_user("mixed", "code");
+    p.write("src/code.rs", MODULE);
+    p.write(
+        "test_mixed.py",
+        "import forgecheck\n@forgecheck.verifies('R1')\ndef test_mixed():\n    assert min(1, 2) == 1\n",
+    );
+    p.write("forgecheck.toml", "[verification]\nmutation=true\n");
+    assert!(p.run(&["verify"], 0).contains("1/1 detected"));
+    let source = fs::read_to_string(p.0.join("src/lib.rs")).unwrap();
+    p.write(
+        "src/lib.rs",
+        &source.replace("assert!(!code::over(1));", ""),
+    );
+    assert!(p.run(&["verify"], 1).contains("survived"));
+}
+
+#[test]
+#[ignore = "requires llvm-cov and llvm-profdata matching rustc"]
+fn a_reviewed_mutant_is_accepted_until_its_function_changes() {
+    let p = Project::new("accept");
+    p.rust();
+    // Moving the boundary cannot change the result.
+    let source = "pub fn cap(a:u32)->u32 { if a > 5 { 5 } else { a } }\n// spec: R1\n#[test] fn caps(){assert_eq!((cap(3),cap(5),cap(9)),(3,5,5));}\n";
+    let base = "[verification]\nmutation=true\n";
+    p.write("src/lib.rs", source);
+    p.write("forgecheck.toml", base);
+    let report = p.run(&["verify"], 1);
+    let id = report
+        .lines()
+        .find(|l| l.contains("survived"))
+        .and_then(|l| l.rsplit_once("(id "))
+        .and_then(|(_, tail)| tail.strip_suffix(')'))
+        .unwrap();
+    let accept = format!(
+        "{base}[[verification.accept]]\nid='{id}'\nreason='both branches return 5 at the boundary'\n"
+    );
+    p.write("forgecheck.toml", &accept);
+    let report = p.run(&["verify"], 0).replace('\\', "/");
+    assert!(
+        report.contains("accepted survived src/lib.rs:1:")
+            && report.contains("both branches return 5 at the boundary")
+            && report.contains("0/0 detected, 0 unbuildable, 0 inconclusive, 1 accepted"),
+        "{report}"
+    );
+    // Moving the function keeps the review. Editing it does not.
+    p.write("src/lib.rs", &format!("//! Moved.\n\n{source}"));
+    p.run(&["verify"], 0);
+    p.write("src/lib.rs", &source.replace("{ a }", "{ a + 0 }"));
+    assert!(p.run(&["verify"], 1).contains("  survived"));
+}
+
+#[test]
+fn accepted_mutants_need_an_id_and_a_reason() {
+    let p = Project::new("accept-config");
+    p.rust();
+    p.write("src/lib.rs", RUST);
+    let entry = |body: &str| format!("[[verification.accept]]\n{body}\n");
+    let valid = entry("id='0123456789abcdef'\nreason='equivalent'");
+    p.write("forgecheck.toml", &valid);
+    p.run(&["verify"], 0);
+    for invalid in [
+        entry("id='0123456789abcdef'"),
+        entry("id='0123456789abcdef'\nreason=' '"),
+        entry("id='src/lib.rs:1:2'\nreason='equivalent'"),
+        entry("id='0123456789abcdef'\nreason='equivalent'\nline=1"),
+        "[verification]\naccept='0123456789abcdef'\n".into(),
+        format!("{valid}{valid}"),
+    ] {
+        p.write("forgecheck.toml", &invalid);
+        p.run(&["verify"], 2);
+    }
 }

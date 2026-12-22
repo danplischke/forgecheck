@@ -147,6 +147,7 @@ prevent_regression = true
 ```
 
 - Coverage requires llvm-cov and llvm-profdata matching rustc. Set `LLVM_BIN` to the tools directory. Forgecheck collects LLVM line hits for linked Rust tests, excluding recognized test bodies. Hits indicate reachability and can include unrelated helpers. Instrumented builds use `target/forgecheck-coverage` and keep the compiler flags from Cargo's configuration. A `rustc-wrapper` set in a configuration file is bypassed for those builds, while one in `RUSTC_WRAPPER` still applies.
+- Coverage and mutation do not measure Python tests. A requirement with only Python links can pass on execution alone, and its details say so. A requirement with any Rust link still needs both.
 - Mutation implies coverage. In a disposable sibling copy, Forgecheck changes one operator at a time on covered Rust implementation lines and reruns the linked tests. This needs permission to create the sibling directory and space for a second build. Use a disposable checkout for projects with sensitive local data or external side effects.
 - The verifier receives the requirement ID as its last argument. Exit 0 records a pass, 77 records incomplete evidence and other exits record failure. The project is responsible for the verifier's independence.
 - Run verification natively on each listed target. Each run writes records to `target/forgecheck/<host>/`. Assemble those directories from trusted runs in the same checkout before reporting. A missing target leaves verification incomplete. For Python-only projects the host key is architecture-OS. Records are local files and have no signatures.
@@ -170,7 +171,17 @@ Each supported site gets one replacement. Comparisons move the equality boundary
 
 A result such as `survived src/lib.rs:8:14 + -> -` means the linked tests passed with subtraction at line 8, column 14. Check whether a different input would distinguish the two operations. Equivalent changes can survive, and coverage is measured per line, so a short-circuited expression can appear on a covered line.
 
-Any survivor fails verification. Only conclusive runs enter the detected fraction. An unbuildable change, timeout or abnormal exit leaves evidence incomplete unless another change survived. Having no supported sites also leaves evidence incomplete. So does a covered function that Forgecheck cannot parse, reported as `not mutated`, but only for the requirements that reach it.
+Any survivor fails verification unless you accept it. Only conclusive runs enter the detected fraction. An unbuildable change, timeout or abnormal exit leaves evidence incomplete unless another change survived. Having no supported sites also leaves evidence incomplete. So does a covered function that Forgecheck cannot parse, reported as `not mutated`, but only for the requirements that reach it.
+
+Some changes cannot be detected because they never alter the result. Review such a change, then copy the ID from the report into `forgecheck.toml` with the reason.
+
+```toml
+[[verification.accept]]
+id = "0123456789abcdef"
+reason = "Both branches return the limit at the boundary."
+```
+
+This also covers changes that cannot be built or do not finish. Accepted changes and their reasons stay in the report. The ID depends on the file and the full text of the function, including its attributes and doc comments, so editing the function requires a new review while moving it within the file does not. Changes in code the function calls are not tracked. IDs that no longer match have no effect.
 
 ## Quality gates
 
@@ -251,4 +262,4 @@ FORGECHECK_FIXTURES=/path/to/reference-workspace cargo test --workspace -- --inc
 
 The second command includes the tests that require external project fixtures and reference documents. The default suite uses synthetic fixtures and bundled test vectors.
 
-The source components are licensed under MIT OR Apache-2.0.
+The source components are licensed under [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE), at your option.

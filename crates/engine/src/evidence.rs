@@ -5,7 +5,7 @@ use crate::{
     context::Context,
     execution,
     impact::Index,
-    registry::{Policy, Registry, Requirement, Result},
+    registry::{self, Policy, Registry, Requirement, Result},
     runner,
 };
 use forgecheck_core::Status;
@@ -47,7 +47,12 @@ fn measure(
         observed_lines.extend(observation.observed.iter().cloned());
         production.extend(observation.production.iter().cloned());
     }
-    if policy.coverage {
+    // Only Rust tests are instrumented. Without this exception a Python
+    // requirement could never pass in a project that measures its Rust code.
+    let python = |link: &registry::Link| link.file.extension().is_some_and(|e| e == "py");
+    if policy.coverage && !row.links.is_empty() && row.links.iter().all(python) {
+        details.push("coverage and mutation do not measure Python tests".into());
+    } else if policy.coverage {
         if production.is_empty() {
             status = status.max(Status::Incomplete)
         }
@@ -236,14 +241,15 @@ pub fn run(action: Request<'_>) -> Result<Report> {
         if policy.mutation {
             let jobs = selected_rows.iter().zip(pending.iter_mut()).filter_map(
                 |((_, row), (_, _, record, hits))| {
-                    (record.status == Status::Verified).then_some(analysis::Job {
+                    let rust = analysis::rust_links(&row.links).next().is_some();
+                    (rust && record.status == Status::Verified).then_some(analysis::Job {
                         links: &row.links,
                         hits,
                         record,
                     })
                 },
             );
-            analysis::mutations(&registry, jobs)?;
+            analysis::mutations(&registry, &policy.accept, jobs)?;
         }
         let after = Registry::load()?;
         if after.fingerprint != registry.fingerprint || after.requirements != registry.requirements

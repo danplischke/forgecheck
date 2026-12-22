@@ -537,6 +537,15 @@ fn the_type_of_a_let_is_skipped() {
         "expected `;`, found `!` @! = 1; }"
     );
     assert_eq!(sites("{ x as word![] > y; }").len(), 3);
+    // Generic arguments after a qualified path need no turbofish in a type.
+    for ty in [
+        "<T as U>::V<'b>",
+        "*const <T as U<T>>::V<'b>",
+        "<T>::V<u8>::W",
+    ] {
+        assert_eq!(sites(&format!("{{ x as {ty} > y; }}")).len(), 3, "{ty}");
+        assert_eq!(sites(&format!("{{ let x: {ty} = 1; }}")).len(), 1, "{ty}");
+    }
     assert_eq!(
         error("{ let x: 1 = 1; }"),
         "expected a type, found `1` @1 = 1; }"

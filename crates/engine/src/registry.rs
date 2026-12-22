@@ -35,6 +35,47 @@ pub struct Policy {
     pub targets: Vec<String>,
     pub ratchet: bool,
     pub environment: Vec<String>,
+    /// Reviewed mutants by ID, with the reason each cannot be detected.
+    pub accept: BTreeMap<String, String>,
+}
+
+fn accepted(table: &Table) -> Result<BTreeMap<String, String>> {
+    let mut accepted = BTreeMap::new();
+    let Some(value) = table.get("accept") else {
+        return Ok(accepted);
+    };
+    for entry in value.as_array().ok_or("expected [[verification.accept]]")? {
+        let entry = entry.as_table().ok_or("expected [[verification.accept]]")?;
+        let field = |key: &str| {
+            entry
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("line {}: accepted mutant needs {key}", entry.line))
+        };
+        if let Some(other) = entry
+            .entries
+            .iter()
+            .find(|e| !matches!(e.key.as_str(), "id" | "reason"))
+        {
+            return Err(format!("unknown verification.accept.{}", other.key));
+        }
+        let id = field("id")?;
+        if id.len() != 16 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(format!(
+                "line {}: {id} is not a mutant ID from a verification report",
+                entry.line
+            ));
+        }
+        if accepted
+            .insert(id.into(), field("reason")?.into())
+            .is_some()
+        {
+            return Err(format!("mutant {id} is accepted twice"));
+        }
+    }
+    Ok(accepted)
 }
 
 fn strings(table: &Table, key: &str) -> Result<Vec<String>> {
@@ -78,6 +119,7 @@ impl Policy {
                     "independent",
                     "verifier",
                     "environment",
+                    "accept",
                 ][..],
             ),
             ("platforms", &["targets"][..]),
@@ -99,6 +141,7 @@ impl Policy {
                 return Err("verification requires execution".into());
             }
             policy.mutation = boolean(t, "mutation", false)?;
+            policy.accept = accepted(t)?;
             policy.environment = strings(t, "environment")?;
             if policy
                 .environment

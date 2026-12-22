@@ -446,6 +446,7 @@ impl<'t> Parser<'t> {
             "<" | "<<" => {
                 self.generic()?;
                 self.path_rest()?;
+                self.type_rest()?;
             }
             "fn" | "unsafe" | "extern" => {
                 self.eat("unsafe");
@@ -487,6 +488,12 @@ impl<'t> Parser<'t> {
             return self.fail("expected a type");
         }
         self.bump();
+        self.type_rest()
+    }
+
+    /// What follows a segment of a path in a type, where generic arguments
+    /// need no `::` before them.
+    fn type_rest(&mut self) -> Result<(), Error> {
         loop {
             match self.word(0) {
                 "<" | "<<" => self.generic()?,

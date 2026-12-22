@@ -2,6 +2,18 @@
 
 The 0.10 series is a prerelease. Patch updates preserve the public interfaces below. A change that requires callers to edit code, configuration or automation belongs in a later minor release with migration notes. Correctness fixes can reject evidence an earlier build accepted.
 
+## Changes since 0.10.0
+
+These changes belong in the next minor release. Rerun full verification on each target after upgrading.
+
+- `forgecheck.toml` rejects unknown top-level sections. Correct the spelling or remove them.
+- `verifier` needs an `independent` setting beside it. Set it to `true` to run the verifier or `false` to keep it off.
+- Files behind symbolic links, and modules named `target` or `venv`, now count toward evidence and lints. A link to a directory that contains the workspace is an error.
+- `check` exits 1 instead of 2 when the fast tier fails and `requirements.toml` exists. A tier that reaches itself through `--root`, a script or another project fails.
+- Rust tests get the environment `cargo test` provides. Coverage builds keep configured compiler flags and use `target/forgecheck-coverage`.
+- Requirements linked only to Python tests can pass with coverage or mutation enabled.
+- A function that cannot be parsed for mutation leaves only the requirements that reach it incomplete. `verification.accept` records reviewed mutants.
+
 ## Command line
 
 Keep the command forms in the [README](README.md), including the global `--root DIR` prefix and trailing `--json`. The default and extended binaries use the same requirement commands. Only the extended binary provides `xtask` and `provenance`. The historical tools' internal flags and diagnostic text are outside this compatibility policy.

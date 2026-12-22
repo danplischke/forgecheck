@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use testkit::rustlex;
+use testkit::{rustlex, sha256};
 
 pub type Hits = BTreeSet<(PathBuf, usize)>;
 
@@ -78,6 +78,8 @@ struct Mutation {
     span: rustlex::Span,
     replacement: String,
     description: String,
+    /// Stable while the enclosing function is unchanged, wherever it moves.
+    id: String,
 }
 
 /// A covered function the expression parser cannot read.
@@ -86,7 +88,9 @@ struct Unread {
     description: String,
 }
 
-fn sites(text: &str, lines: &BTreeSet<usize>) -> Result<(Vec<Mutation>, Vec<Unread>)> {
+fn sites(file: &Path, text: &str, lines: &BTreeSet<usize>) -> Result<(Vec<Mutation>, Vec<Unread>)> {
+    let name = file.to_str().ok_or("non-UTF8 path")?.replace('\\', "/");
+    let mut copies = BTreeMap::new();
     let items = rustlex::items(text).map_err(|e| format!("{e:?}"))?;
     let tokens = schema::code(text);
     let starts: Vec<_> = std::iter::once(0)
@@ -97,6 +101,10 @@ fn sites(text: &str, lines: &BTreeSet<usize>) -> Result<(Vec<Mutation>, Vec<Unre
     let mut unread = vec![];
     for f in items.functions {
         let Some(body) = f.body else { continue };
+        // Identical functions in different scopes need separate reviews.
+        let source = f.span.text(text).ok_or("bad function span")?;
+        let copy = copies.entry(source).or_insert(0usize);
+        *copy += 1;
         if f.test
             || f.cfg_test
             || f.attributes.iter().any(|a| {
@@ -161,7 +169,13 @@ fn sites(text: &str, lines: &BTreeSet<usize>) -> Result<(Vec<Mutation>, Vec<Unre
                 .count()
                 + 1;
             let target = if to.is_empty() { "removed" } else { to };
+            let offset = op.start - f.span.start;
+            let input = format!("{name}\0{copy}\0{offset}\0{target}\0{source}");
+            let mut id =
+                sha256::hex(&sha256::digest(input.as_bytes()).map_err(|_| "function too large")?);
+            id.truncate(16);
             changes.push(Mutation {
+                id,
                 line: n,
                 span,
                 replacement,
@@ -185,10 +199,23 @@ struct Score {
     invalid: usize,
     inconclusive: usize,
     unread: usize,
+    accepted: usize,
 }
 impl Score {
-    fn observe(&mut self, outcome: Option<Status>) -> &'static str {
+    fn observe(&mut self, outcome: Option<Status>, accepted: bool) -> &'static str {
         match outcome {
+            Some(Status::Verified) if accepted => {
+                self.accepted += 1;
+                "accepted survived"
+            }
+            Some(Status::Incomplete) if accepted => {
+                self.accepted += 1;
+                "accepted inconclusive"
+            }
+            None if accepted => {
+                self.accepted += 1;
+                "accepted unbuildable"
+            }
             Some(Status::Failed) => {
                 self.detected += 1;
                 "detected"
@@ -209,13 +236,21 @@ impl Score {
     }
     fn finish(self, record: &mut crate::store::Record) {
         let total = self.detected + self.survived;
-        record.details.push(format!(
+        let mut summary = format!(
             "mutations {}/{total} detected, {} unbuildable, {} inconclusive",
             self.detected, self.invalid, self.inconclusive
-        ));
+        );
+        if self.accepted > 0 {
+            summary.push_str(&format!(", {} accepted", self.accepted));
+        }
+        record.details.push(summary);
         let status = if self.survived > 0 {
             Status::Failed
-        } else if total == 0 || self.invalid > 0 || self.inconclusive > 0 || self.unread > 0 {
+        } else if total + self.accepted == 0
+            || self.invalid > 0
+            || self.inconclusive > 0
+            || self.unread > 0
+        {
             Status::Incomplete
         } else {
             Status::Verified
@@ -224,13 +259,17 @@ impl Score {
     }
 }
 
-fn rust_links(links: &[Link]) -> impl Iterator<Item = &Link> {
+pub fn rust_links(links: &[Link]) -> impl Iterator<Item = &Link> {
     links
         .iter()
         .filter(|l| l.file.extension().is_some_and(|e| e == "rs"))
 }
 
-pub fn mutations<'a>(registry: &Registry, jobs: impl Iterator<Item = Job<'a>>) -> Result<()> {
+pub fn mutations<'a>(
+    registry: &Registry,
+    accept: &BTreeMap<String, String>,
+    jobs: impl Iterator<Item = Job<'a>>,
+) -> Result<()> {
     // Different package sets can change Cargo feature unification.
     let mut groups = BTreeMap::new();
     for job in jobs {
@@ -243,7 +282,7 @@ pub fn mutations<'a>(registry: &Registry, jobs: impl Iterator<Item = Job<'a>>) -
             .push((job, Score::default()));
     }
     for mut group in groups.into_values() {
-        campaign(registry, &mut group)?;
+        campaign(registry, accept, &mut group)?;
         for (job, score) in group {
             score.finish(job.record);
         }
@@ -251,7 +290,11 @@ pub fn mutations<'a>(registry: &Registry, jobs: impl Iterator<Item = Job<'a>>) -
     Ok(())
 }
 
-fn campaign(registry: &Registry, jobs: &mut [(Job<'_>, Score)]) -> Result<()> {
+fn campaign(
+    registry: &Registry,
+    accept: &BTreeMap<String, String>,
+    jobs: &mut [(Job<'_>, Score)],
+) -> Result<()> {
     // Sibling copies preserve relative paths to external workspace dependencies.
     let workspace = env::current_dir().map_err(|e| e.to_string())?;
     let parent = workspace
@@ -315,7 +358,7 @@ fn campaign(registry: &Registry, jobs: &mut [(Job<'_>, Score)]) -> Result<()> {
         let lines = by_line.keys().copied().collect();
         let dest = root.join(file);
         let (changes, unread) =
-            sites(&text, &lines).map_err(|e| format!("{}: {e}", file.display()))?;
+            sites(file, &text, &lines).map_err(|e| format!("{}: {e}", file.display()))?;
         // Only the requirements that reach the function lose evidence.
         for Unread { lines, description } in unread {
             let affected: BTreeSet<_> = by_line.range(lines).flat_map(|(_, ids)| ids).collect();
@@ -332,6 +375,7 @@ fn campaign(registry: &Registry, jobs: &mut [(Job<'_>, Score)]) -> Result<()> {
             span,
             replacement,
             description,
+            id: mutant,
         } in changes
         {
             let mut changed = text.clone();
@@ -361,10 +405,17 @@ fn campaign(registry: &Registry, jobs: &mut [(Job<'_>, Score)]) -> Result<()> {
                 } else {
                     None
                 };
-                let verdict = score.observe(outcome);
-                job.record
-                    .details
-                    .push(format!("{verdict} {}:{description}", file.display()));
+                let reason = accept.get(&mutant);
+                let verdict = score.observe(outcome, reason.is_some());
+                let mut detail = format!("{verdict} {}:{description}", file.display());
+                // A detected mutant needs no review, so it shows no ID.
+                if outcome != Some(Status::Failed) {
+                    detail.push_str(&match reason {
+                        Some(reason) => format!(" ({mutant}: {reason})"),
+                        None => format!(" (id {mutant})"),
+                    });
+                }
+                job.record.details.push(detail);
             }
             fs::write(&dest, &text).map_err(|e| e.to_string())?;
         }
@@ -387,7 +438,11 @@ mod tests {
     let _ = a == &b;
 }
 #[test] fn other() { let _ = 1 + 2; }"#;
-        let (found, _) = sites(text, &(1..=9).filter(|n| *n != 7).collect())?;
+        let (found, _) = sites(
+            Path::new("a.rs"),
+            text,
+            &(1..=9).filter(|n| *n != 7).collect(),
+        )?;
         assert_eq!(found.len(), 1);
         assert!(found.iter().any(|m| m.description == "6:16 - -> +"));
         Ok(())
@@ -416,8 +471,12 @@ mod tests {
             (">>", "<<"),
         ] {
             let text = format!("fn f() {{ a\n{op} b }}");
-            assert!(sites(&text, &BTreeSet::from([1]))?.0.is_empty());
-            let (found, _) = sites(&text, &BTreeSet::from([2]))?;
+            assert!(
+                sites(Path::new("a.rs"), &text, &BTreeSet::from([1]))?
+                    .0
+                    .is_empty()
+            );
+            let (found, _) = sites(Path::new("a.rs"), &text, &BTreeSet::from([2]))?;
             assert_eq!(found.len(), 1, "{op}");
             assert!(
                 found
@@ -432,7 +491,7 @@ mod tests {
     #[test]
     fn replacement_preserves_operand_grouping() -> Result<()> {
         let text = "fn sample(a:bool,b:bool,c:bool)->bool { a && b && c }";
-        let (found, _) = sites(text, &BTreeSet::from([1]))?;
+        let (found, _) = sites(Path::new("a.rs"), text, &BTreeSet::from([1]))?;
         let results: Vec<_> = found
             .iter()
             .map(|m| {
@@ -450,6 +509,28 @@ mod tests {
             results.iter().any(|s| s.ends_with("{ ((a && b) || (c)) }")),
             "{results:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn mutant_ids_follow_the_function_and_not_its_position() -> Result<()> {
+        let ids = |file: &str, text: &str| -> Result<Vec<String>> {
+            let lines = (1..=20).collect();
+            let (found, _) = sites(Path::new(file), text, &lines)?;
+            Ok(found.into_iter().map(|m| m.id).collect())
+        };
+        let f = "fn f(a:i32)->bool { a > 1 && a > 1 }";
+        let original = ids("a.rs", f)?;
+        assert_eq!(original.len(), 3);
+        assert_eq!(original.iter().collect::<BTreeSet<_>>().len(), 3);
+        assert_eq!(ids("a.rs", &format!("const X:i32=1;\n\n{f}"))?, original);
+        // The same text in another scope or file, or an edited function,
+        // must be reviewed again.
+        let twice = ids("a.rs", &format!("mod x {{ {f} }}\nmod y {{ {f} }}"))?;
+        assert_eq!(twice.iter().collect::<BTreeSet<_>>().len(), 6);
+        for other in [ids("b.rs", f)?, ids("a.rs", &f.replace("i32", "i64"))?] {
+            assert!(other.iter().all(|id| !original.contains(id)));
+        }
         Ok(())
     }
 }
